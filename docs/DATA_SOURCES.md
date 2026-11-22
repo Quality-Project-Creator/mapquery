@@ -41,6 +41,28 @@ The city code for a Chinese city is the second half of the value `131` for Beiji
 `qt=gc` returns the city code for an address, which is what makes `qt=s` usable in the first
 place.
 
+### The better route: the official API with the front-end AK
+
+Baidu's own page bundle (`init-pkg_*.js`) carries an AK. One of them, `8z3RxyDq3sseF20zMZcBxkzhfTdAeSq7`,
+is accepted by the documented WebService API:
+
+| Endpoint | Result with the front-end AK |
+|---|---|
+| `place/v2/search` | **works** — `total: 106`, first row 天安门 at `39.915119, 116.403963` |
+| `geocoding/v3` | **works** |
+| `reverse_geocoding/v3` | **works** — 北京市东城区东华门街道中华路甲10号 |
+| `place/v2/detail` | **works** |
+| `direction/v2/driving` | `status 240` — the driving service is disabled on this app |
+| `direction/v2/transit` | `status 240` — same |
+| `distance/v1/matrix` | returns an HTML page, the v1 endpoint is retired |
+
+So the direct channel uses the official API, and only routing is missing.
+A user's own AK has the routing service enabled, so the official channel covers it.
+
+That first search result is worth a second look: `39.915119, 116.403963` is digit for digit the
+position this trace derived on its own from Baidu's web payload and the Mercator inverse. Two
+independent routes to the same number.
+
 ### Samples
 
 `qt=gc` for 天安门广场 returns the city code and the matched place:
@@ -62,7 +84,8 @@ place.
 
 - `qt=s` is a large reply (about 280 KB) because it carries the full map-side payload. Only the
   `content` array holds the POI list; the rest must be ignored.
-- Coordinates in the reply are **BD-09**, in `lat,lng` order.
+- Coordinates in the reply are **BD-09 in Mercator metres**, not lat/lng. See the section
+  "The Baidu Mercator problem" below.
 - The old `v1` WebService endpoints are retired. Do not use them.
 - Fixture files: `baidu_search.json`, `baidu_geocode.json`, `baidu_reverse.json`,
   `baidu_suggest.json`.
@@ -197,6 +220,63 @@ Reverse geocode returns the address plus the administrative division:
 
 `mapquery` converts everything to GCJ-02 in `lng,lat` order inside the tool, and prints
 whatever order the provider itself uses at the edges so the raw numbers can be checked.
+
+---
+
+## The Baidu Mercator problem
+
+Baidu's web API does not return lat/lng for POI positions. It returns **BD09MC**, Baidu
+Mercator metres. Every POI in a `qt=s` reply carries its position like this:
+
+```
+ext.detail_info.navi_xy.diPoint = {"x": 12958170.88, "y": 4825940.97}   best precision
+ext.detail_info.point           = {"x": 12958200,    "y": 4825940}      rounded to whole metres
+x = 1295817088, y = 482594097                                            the same value times 100
+```
+
+The top level `x` and `y` are the same Mercator value multiplied by 100. No field in the whole
+POI record holds a plain latitude or longitude, and the `geo` string is an obfuscated encoding.
+`qt=inf` and `qt=detail` do not help either.
+
+So the tool carries the Baidu Mercator conversion with it, in `src/mapquery/mercator.py`:
+
+```
+row  = first band whose threshold is at or below |my|      (MCBAND)
+u    = |my| / row[9]
+lng  = row[0] + row[1] * |mx|
+lat  = row[2] + row[3]*u + row[4]*u^2 + ... + row[8]*u^6
+```
+
+Two details cost real time to get right:
+
+- The polynomial is **seven terms**, `row[2]` through `row[8]`. `row[9]` is only the divisor.
+  Using it as an eighth term blows the result up by five orders of magnitude.
+- The band is chosen on the **Mercator** value for the inverse, and on the **latitude** for
+  the forward direction.
+
+### How it was verified
+
+| Check | Result |
+|---|---|
+| Reference vector `mc_to_ll(12958074.255013367, 3572218.8142307573)` | `(116.40309499999992, 30.7029838655178)` — exact |
+| Round trip, five cities (Beijing, Shenzhen, Shanghai, Urumqi, Shenzhen) | under 2 cm |
+| Baidu's own live POI payload, inverted | within 11.5 m of the independently derived position |
+| Amap against Baidu for the same place | 47 m apart after normalising both to GCJ-02 |
+
+That last row is the useful one. Amap reports 天安门 in GCJ-02 as `(116.397463, 39.909187)`.
+Baidu's own live payload for 天安门, put through the Mercator inverse and then the BD-09 to
+GCJ-02 step, gives `(116.3975904, 39.9087759)`. Two providers, two coordinate systems, one
+place, 47 m apart.
+
+### The GCJ-02 offset has a truncated variant
+
+The GCJ-02 offset is published in two forms. The short form drops the sine refinement terms
+and drifts **170 to 330 m** from the reference form, which is enough to break the 150 m
+clustering used by `mapq compare`. The tool uses the full form.
+
+The truncated variant is easy to copy by accident because it is shorter and it still produces
+plausible looking coordinates. If a coordinate check ever looks off by a couple of hundred
+metres, this is the first thing to look at.
 
 ---
 

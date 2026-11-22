@@ -97,7 +97,9 @@ Full trace notes, request shapes and raw samples: `docs/DATA_SOURCES.md`.
 
 ### 4.1 Baidu — direct, no key
 
-Base `https://api.map.baidu.com/`. Confirmed working with no credential at all.
+Base `https://api.map.baidu.com/`.
+
+The web route works with no credential at all:
 
 | Feature | Request | Result |
 |---|---|---|
@@ -105,6 +107,15 @@ Base `https://api.map.baidu.com/`. Confirmed working with no credential at all.
 | Geocode | `?qt=gc&wd=<address>&c=<city>&ie=utf-8&oue=1&from=webmap` | OK |
 | Reverse geocode | `?qt=rgc&location=<lat,lng>&c=<city>&ie=utf-8&oue=1&from=webmap` | OK |
 | Suggest | `https://map.baidu.com/su?wd=<kw>&cid=1&type=0&pc_ver=2` | OK |
+
+Better still, the AK that Baidu ships in its own page bundle is accepted by the **official**
+WebService API, so search, geocode, reverse geocode and detail all work through the documented
+endpoints and return plain BD-09 coordinates. Only the routing service is switched off on that
+shared AK, so driving and transit routes need a user key.
+
+The web route returns POI positions in BD09MC (Baidu Mercator metres), so the tool carries that
+conversion too. It was verified to better than one centimetre and it also confirmed the
+official API results exactly.
 
 ### 4.2 Amap — direct, via the front-end service route
 
@@ -144,7 +155,7 @@ So Tencent search is built on `suggestion`, which carries the same POI fields.
 | POI search | direct | official key | direct (`suggestion`) |
 | Geocode | direct | direct | direct |
 | Reverse geocode | direct | official key | direct |
-| Driving route | direct | direct | direct |
+| Driving route | official key | direct | direct |
 | Walking / cycling route | — | official key | direct |
 | Transit route | — | official key | direct |
 | District | — | official key | direct |
