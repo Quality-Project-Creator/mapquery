@@ -294,13 +294,18 @@ class AmapProvider(Provider):
         destination: Coord,
         mode: str = "driving",
     ) -> Route:
-        """Turn a direction/driving reply into a route."""
+        """Turn a route reply into a route.
+
+        The v3 route holds its paths under route.paths. The v4 route,
+        which is the one that knows the cycling mode, holds them under
+        data.paths. Both shapes are read here, and both give the same
+        steps.
+        """
         self._check_status(body)
         if not isinstance(body, dict):
             raise ProviderError("Amap sent no data", ProviderStatus.ERROR)
-        route = self._dict(body.get("route"))
-        paths = route.get("paths")
-        if not isinstance(paths, list) or not paths:
+        paths = self._route_paths(body)
+        if not paths:
             raise ProviderError("Amap found no route", ProviderStatus.ERROR)
         first = self._dict(paths[0])
 
@@ -316,6 +321,7 @@ class AmapProvider(Provider):
                         step.get("distance"),
                         step.get("duration"),
                         self._parse_polyline(step.get("polyline")),
+                        step.get("action"),
                     )
                 )
 
@@ -412,11 +418,30 @@ class AmapProvider(Provider):
             return OFFICIAL_V4_BASE + cls._official_route_path(mode)
         return OFFICIAL_BASE + cls._official_route_path(mode)
 
+    @staticmethod
+    def _route_paths(body: Dict[str, Any]) -> List[Any]:
+        """Return the paths of a route reply.
+
+        The v3 route holds them under route.paths. The v4 route holds
+        them under data.paths. The v4 route is the one that knows the
+        cycling mode, so both places are read here.
+        """
+        for holder in ("route", "data"):
+            section = body.get(holder)
+            if not isinstance(section, dict):
+                continue
+            paths = section.get("paths")
+            if isinstance(paths, list):
+                return paths
+        return []
+
     def _check_status(self, body: Any) -> None:
         """Raise an error when Amap did not answer with data.
 
-        Amap uses status "1" for a good answer and status "0" for a failed
-        one. A rate limit is reported with the rate limit status.
+        The v3 API of Amap uses status "1" for a good answer and status
+        "0" for a failed one. The v4 API uses errcode 0 for a good answer
+        and a non zero errcode for a failed one. A rate limit is reported
+        with the rate limit status.
         """
         if is_rate_limited(body):
             raise ProviderError(
@@ -425,6 +450,19 @@ class AmapProvider(Provider):
             )
         if not isinstance(body, dict):
             raise ProviderError("Amap sent no data", ProviderStatus.ERROR)
+
+        errcode = body.get("errcode")
+        if errcode is not None:
+            # This is the v4 shape. A non zero errcode is a failure.
+            if self._as_float(errcode, -1.0) != 0.0:
+                # The message of the provider can be in Chinese. The
+                # interface is English only, so the message stays in the
+                # raw reply.
+                raise ProviderError(
+                    "Amap answered with an error", ProviderStatus.ERROR, raw=body
+                )
+            return
+
         status = self._text(body.get("status"))
         if status and status != "1":
             # The message of the provider can be in Chinese. The interface

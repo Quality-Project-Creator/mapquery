@@ -215,11 +215,13 @@ class Provider:
         distance: Any,
         duration: Any,
         polyline: List[Coord],
+        action: Any = None,
     ) -> Dict[str, Any]:
         """Return one route step in the common shape."""
         return {
             "instruction": self._text(instruction),
             "road": self._text(road),
+            "action": self._text(action),
             "distance_m": self._as_float(distance),
             "duration_s": self._as_float(duration),
             "polyline": polyline,

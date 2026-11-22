@@ -234,6 +234,140 @@ def test_a_good_body_is_recognised() -> None:
     assert is_good_body("not a dict") is True
 
 
+def test_the_v4_rate_limit_codes_are_found() -> None:
+    """The v4 API of Amap reports the quota in errcode."""
+    for code in ("10003", "10004", "10009", "10021", "10029"):
+        assert is_rate_limited({"errcode": code}) is True
+    assert is_rate_limited({"errcode": 10003}) is True
+    # A code that is not a quota code is not a rate limit.
+    assert is_rate_limited({"errcode": 10001}) is False
+    assert is_rate_limited({"errcode": 0}) is False
+
+
+def test_the_v4_error_body_is_not_kept_in_the_cache() -> None:
+    """A v4 body with a non zero errcode is a failure of the provider."""
+    body = {"errcode": 10003, "errmsg": "QUQPS_HAS_EXCEEDED_THE_LIMIT"}
+
+    assert is_good_body(body) is False
+    # The good v4 body is worth keeping.
+    assert is_good_body({"errcode": 0, "errmsg": "OK", "data": {"paths": []}}) is True
+
+
+def test_the_v4_error_body_is_not_cached(tmp_path) -> None:
+    """A v4 failure must never be replayed from the cache."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    body = {"errcode": 10004, "errmsg": "QUQPS_HAS_EXCEEDED_THE_LIMIT"}
+    client = _client([FakeResponse(200, body) for _ in range(3)])
+    client.cache = cache
+
+    # The quota code of the v4 API is a rate limit, so it is tried again.
+    with pytest.raises(RateLimitError):
+        client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_v4_failure_is_not_cached(tmp_path) -> None:
+    """A v4 body that is a failure is not kept in the cache."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client(
+        [FakeResponse(200, {"errcode": 10001, "errmsg": "INVALID_USER_KEY"})]
+    )
+    client.cache = cache
+
+    client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_amap_body_without_geocodes_is_not_cached(tmp_path) -> None:
+    """A v3 body that says it worked but holds nothing is not kept.
+
+    The provider would then say that it found no place, and that answer
+    would be replayed from the cache for an hour.
+    """
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client(
+        [
+            FakeResponse(
+                200,
+                {"status": "1", "info": "OK", "infocode": "10000", "count": "0"},
+            )
+        ]
+    )
+    client.cache = cache
+
+    client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_amap_body_with_an_empty_list_is_not_cached(tmp_path) -> None:
+    """A v3 body whose geocode list is empty holds nothing."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client(
+        [
+            FakeResponse(
+                200,
+                {
+                    "status": "1",
+                    "info": "OK",
+                    "infocode": "10000",
+                    "count": "0",
+                    "geocodes": [],
+                },
+            )
+        ]
+    )
+    client.cache = cache
+
+    client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_good_bodies_of_the_providers_are_still_good() -> None:
+    """The other providers keep their good bodies."""
+    # A Baidu official body with results.
+    assert is_good_body({"status": 0, "result": [{"name": "天安门"}]}) is True
+    # A Tencent body.
+    assert is_good_body({"status": 0, "data": [{"title": "天安门"}]}) is True
+    # An Amap v3 body with geocodes.
+    assert (
+        is_good_body(
+            {
+                "status": "1",
+                "info": "OK",
+                "infocode": "10000",
+                "count": "1",
+                "geocodes": [{"formatted_address": "北京市东城区天安门广场"}],
+            }
+        )
+        is True
+    )
+    # An Amap v3 route body.
+    assert (
+        is_good_body(
+            {
+                "status": "1",
+                "info": "OK",
+                "infocode": "10000",
+                "count": "1",
+                "route": {"paths": [{"distance": "1066"}]},
+            }
+        )
+        is True
+    )
+
+
 def test_the_cache_gives_the_same_answer_twice(tmp_path) -> None:
     """A repeated request is answered from the cache."""
     from mapquery.cache import Cache
@@ -312,6 +446,24 @@ def test_the_client_remembers_the_attempts_and_the_cache(tmp_path) -> None:
     client.get_json("https://example.com/x", provider="baidu")
     state = client.state_for("baidu")
     assert state["cached"] is True
+    assert len(client.fake.calls) == 1
+
+
+def test_a_cached_answer_made_no_request(tmp_path) -> None:
+    """A cached answer has zero attempts, because no request was made."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client([FakeResponse(200, {"status": 0, "data": []})])
+    client.cache = cache
+
+    client.get_json("https://example.com/x", provider="baidu")
+    answer = client.request_json("https://example.com/x", provider="baidu")
+
+    assert answer.cached is True
+    assert answer.attempts == 0
+    assert client.state_for("baidu")["attempts"] == 0
+    # Only the first call really went out.
     assert len(client.fake.calls) == 1
 
 

@@ -28,6 +28,21 @@ USER_AGENT = (
 # Amap codes that mean the request rate is too high.
 AMAP_RATE_LIMIT_CODES = frozenset({"10003", "10004", "10009", "10021", "10029"})
 
+# The keys of an Amap v3 reply that hold the data of the call.
+AMAP_V3_DATA_KEYS = (
+    "geocodes",
+    "pois",
+    "route",
+    "districts",
+    "lives",
+    "forecast",
+    "regeocode",
+)
+
+# The keys that every reply of the Amap v3 API carries, apart from the
+# status. A reply that has them but holds no data found nothing.
+AMAP_V3_MARKER_KEYS = ("info", "infocode", "count")
+
 # Tencent uses status 120 for a rate limit.
 TENCENT_RATE_LIMIT_STATUS = 120
 
@@ -51,7 +66,8 @@ def is_rate_limited(body: Any) -> bool:
     """Return True when the JSON body says the provider is rate limiting.
 
     Tencent uses status 120. Amap uses infocode 10003, 10004, 10009,
-    10021 or 10029. Baidu uses status 4.
+    10021 or 10029. The v4 API of Amap reports the same family of codes
+    in errcode. Baidu uses status 4.
     """
     if not isinstance(body, dict):
         return False
@@ -66,6 +82,10 @@ def is_rate_limited(body: Any) -> bool:
     if infocode is not None and str(infocode) in AMAP_RATE_LIMIT_CODES:
         return True
 
+    errcode = body.get("errcode")
+    if errcode is not None and str(errcode) in AMAP_RATE_LIMIT_CODES:
+        return True
+
     return False
 
 
@@ -75,6 +95,13 @@ def is_good_body(body: Any) -> bool:
     Amap uses status "1" for a good answer. Baidu and Tencent use status 0.
     Any other number is a failure of the provider, so such a body is not
     worth keeping in the cache.
+
+    The v4 API of Amap reports a failure with a non zero errcode, so such
+    a body is not kept either.
+
+    A reply that says the call worked but holds nothing is not kept
+    either. The provider would then say that it found nothing, and that
+    answer would be replayed from the cache for an hour.
 
     The web route of Baidu has no top level status. Its failure marker is
     result.error, so a body with a non zero error inside result is a
@@ -86,6 +113,10 @@ def is_good_body(body: Any) -> bool:
     if _result_error_is_failure(body):
         return False
 
+    if "errcode" in body:
+        # This is the v4 shape of Amap. Only errcode 0 is a good answer.
+        return _errcode_is_zero(body["errcode"])
+
     status = body.get("status")
     if status is None:
         return True
@@ -95,7 +126,45 @@ def is_good_body(body: Any) -> bool:
     if isinstance(status, int):
         return status == 0
 
-    return str(status) == "1"
+    if str(status) != "1":
+        return False
+
+    # The string "1" is the good status of the v3 API of Amap.
+    return not _amap_v3_holds_nothing(body)
+
+
+def _errcode_is_zero(errcode: Any) -> bool:
+    """Return True when the errcode of a v4 reply means a good answer."""
+    try:
+        return float(str(errcode)) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _amap_v3_holds_nothing(body: Dict[str, Any]) -> bool:
+    """Return True when an Amap v3 reply says it worked but holds no data.
+
+    Amap answers with the string "1" when the call worked. A reply that
+    holds no place, no route and no district is a call that found
+    nothing, so it must not be kept in the cache.
+    """
+    has_data = False
+    for key in AMAP_V3_DATA_KEYS:
+        if key not in body:
+            continue
+        value = body[key]
+        if value is None:
+            return True
+        if isinstance(value, (list, dict, str, tuple)) and len(value) == 0:
+            return True
+        has_data = True
+
+    if has_data:
+        return False
+
+    # The reply names the fields of a call, such as the count, but it
+    # holds no data at all.
+    return any(key in body for key in AMAP_V3_MARKER_KEYS)
 
 
 def _result_error_is_failure(body: Dict[str, Any]) -> bool:
@@ -252,7 +321,8 @@ class HttpClient:
 
         The number of attempts, the quota headers of the answer and the
         flag that says that the answer came from the cache are kept here,
-        so the result of the provider can carry them.
+        so the result of the provider can carry them. An answer that came
+        from the cache made no request at all, so it has zero attempts.
         """
         if not provider:
             return
@@ -317,6 +387,7 @@ class HttpClient:
 
         started = time.monotonic()
         attempt = 0
+        http_attempts = 0
         quota: Dict[str, Any] = {}
         cached = False
         try:
@@ -329,12 +400,15 @@ class HttpClient:
                         status_code=200,
                         quota={},
                         elapsed_ms=int((time.monotonic() - started) * 1000),
-                        attempts=attempt,
+                        attempts=http_attempts,
                         cached=True,
                     )
 
                 if provider:
                     self.limiter(provider).acquire()
+
+                # The request is really made now, so it is one attempt.
+                http_attempts = attempt
 
                 try:
                     response = self.session.get(
@@ -418,11 +492,11 @@ class HttpClient:
                     status_code=status_code,
                     quota=quota,
                     elapsed_ms=elapsed_ms,
-                    attempts=attempt,
+                    attempts=http_attempts,
                     cached=False,
                 )
         finally:
-            self._remember(provider, attempt, quota, cached)
+            self._remember(provider, http_attempts, quota, cached)
 
         raise ProviderError("the request did not run for {0}".format(safe_url(url)))
 

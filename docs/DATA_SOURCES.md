@@ -2,7 +2,8 @@
 
 How each provider's data route was found, what the request looks like, and what came back.
 Every sample here was fetched from the live service and saved as a test fixture under
-`tests/fixtures/`.
+`tests/fixtures/`. The only exception is the v4 route of Amap, which is written by hand from the
+documented shape.
 
 Date of trace: 2026-11-22. All three hosts answered from a plain sandbox with no login.
 
@@ -156,6 +157,31 @@ Driving route works and returns distance and duration:
 - What does work on the direct channel, with no key at all: **geocode** and **driving route**.
 - Fixture files: `amap_geocode.json`, `amap_driving.json`. `amap_search.json` and
   `amap_reverse.json` hold the rejected replies and exist so the failure paths stay tested.
+
+### The v4 route
+
+The cycling route of Amap is only on the v4 route of the official channel:
+
+```
+https://restapi.amap.com/v4/direction/bicycling?origin=<lng,lat>&destination=<lng,lat>&key=<key>
+```
+
+The v4 reply has a different shape than the v3 reply. The paths sit under `data.paths`, and a
+failure is reported with `errcode` and `errmsg` instead of `status` and `info`:
+
+```json
+{"errcode": 0, "errmsg": "OK",
+ "data": {"paths": [{"distance": 215, "duration": 52, "steps": [
+   {"instruction": "…", "action": "…", "road": "…",
+    "distance": 60, "duration": 15, "polyline": "116.397428,39.908823;…"}]}]}}
+```
+
+The quota codes of the v4 API are the same family as the v3 infocodes: `10003`, `10004`, `10009`,
+`10021` and `10029`. A body with a non zero `errcode` is a failure and is never kept in the cache.
+
+`amap_v4_route.json` holds a sample of that shape. It was **written by hand from the documented
+shape**, not recorded from the live endpoint, because the trace had no Amap key of its own. Every
+other fixture in this folder came from a live call.
 
 ---
 

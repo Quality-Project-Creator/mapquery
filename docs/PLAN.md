@@ -134,6 +134,11 @@ key=<front-end key>&platform=JS&s=rsv3&logversion=2.0&sdkversion=2.0&cetype=unif
 
 The official channel (`restapi.amap.com/v3/…`) works for everything but needs a user key.
 
+The cycling route of Amap is only on the **v4** route (`restapi.amap.com/v4/direction/bicycling`).
+The v4 reply has a different shape: the paths are under `data.paths`, not under `route.paths`, and
+a failure is reported with `errcode` and `errmsg` instead of `status` and `info`. The parser reads
+both shapes, and the quota codes of the v4 API are the same family as the v3 infocodes.
+
 ### 4.3 Tencent — direct, via the front-end key
 
 Base `https://apis.map.qq.com/ws/`. The front-end key is accepted by the WebService API.
@@ -172,7 +177,7 @@ never fakes a result.
 
 ```
 mapq search <keyword>              # POI search
-      [--city CITY] [--near lng,lat] [--radius M] [--types T] [--limit N]
+      [--city CITY] [--near lng,lat] [--radius M] [--limit N]
 
 mapq geocode <address>             # address -> coordinates
       [--city CITY]
@@ -196,6 +201,11 @@ mapq weather <adcode>              # Amap only, clearly labelled
 mapq providers                     # config status + capability matrix
 mapq config show|set|init          # manage API keys
 ```
+
+**No `--types` filter in v0.0.1.** The plan first listed one. It is not part of this version:
+a types filter needs a search endpoint that takes a type parameter, and the only Amap search
+route is blocked (HTTP 403) on the direct channel, so the filter cannot work for all three
+providers yet. It stays out until every provider has a search route that answers.
 
 ### 5.2 Global flags
 
@@ -257,6 +267,7 @@ correctly is the actual job.
 │   ├── trace_sources.py           # re-record the traced replies
 │   └── smoke.py                    # one live call per provider
 └── tests/
+    ├── conftest.py
     ├── fixtures/                   # recorded real responses (JSON)
     ├── test_cache.py
     ├── test_cli.py
@@ -268,7 +279,8 @@ correctly is the actual job.
     ├── test_mercator.py
     ├── test_providers.py
     ├── test_readme.py
-    └── test_render.py
+    ├── test_render.py
+    └── test_tools.py
 ```
 
 ---
@@ -291,7 +303,8 @@ correctly is the actual job.
 - One `requests.Session` per thread (thread-local) so connections are pooled and reused.
 - Results come back in a **fixed provider order**, never completion order, so output is stable.
 - If one provider fails, the others still answer. Each result carries its own status.
-- Exit codes: `0` = at least one provider succeeded, `1` = all providers failed, `2` = wrong usage.
+- Exit codes: `0` = at least one provider answered with data, `1` = no provider answered with data
+  (every provider failed, or the matrix could not find the places), `2` = wrong usage.
 
 ---
 

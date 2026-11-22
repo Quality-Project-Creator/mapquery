@@ -301,7 +301,8 @@ An address in the matrix is geocoded with a provider that really answers.
 The providers are tried in turn, so a rate limited provider does not stop
 the others. The status line shows every provider that was asked, with its
 own status. When no provider can find a place, the command says so and
-stops with the exit code 1.
+stops with the exit code 1. That is the same exit code as "every provider
+failed": it means that no provider answered with data.
 
 ### `mapq compare <keyword>`
 
@@ -341,6 +342,10 @@ Show the weather of an area code. Only Amap can do this.
 ```bash
 mapq weather 110101
 ```
+
+The weather is always Amap. If you use `--providers`, Amap must be in the
+list. Otherwise the command stops with the exit code 2 and says that the
+selected providers cannot do the weather.
 
 If Amap is not configured the tool says so and stops. It does not fail
 the other work.
@@ -447,8 +452,8 @@ tencent: channel direct, 90 ms, 3 attempt(s), from the network, quota current_qp
 
 | Code | Meaning |
 |---|---|
-| 0 | At least one provider answered, or the matrix could be computed. |
-| 1 | Every provider failed. |
+| 0 | At least one provider answered with data, or the matrix could be computed. |
+| 1 | No provider answered with data: every provider failed, or the matrix could not find the places. |
 | 2 | The command was used in the wrong way, such as a bad point or an empty keyword. |
 
 ---
@@ -643,6 +648,7 @@ mapquery/
 │   ├── trace_sources.py           # re-record the traced replies
 │   └── smoke.py                    # one live call per provider
 └── tests/
+    ├── conftest.py
     ├── fixtures/                   # the recorded real answers
     ├── test_cache.py
     ├── test_cli.py
@@ -654,7 +660,8 @@ mapquery/
     ├── test_mercator.py
     ├── test_providers.py
     ├── test_readme.py
-    └── test_render.py
+    ├── test_render.py
+    └── test_tools.py
 ```
 
 ---

@@ -67,6 +67,9 @@ def _run_one(
             value.elapsed_ms = elapsed_ms
         if not value.attempts:
             value.attempts = 1
+        # The channel map knows which channel the provider really uses, so
+        # the result never keeps the default one.
+        value.channel = channel
         return value
 
     return ProviderResult(

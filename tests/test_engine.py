@@ -3,7 +3,7 @@
 import time
 
 from mapquery.engine import run_many
-from mapquery.models import Channel, ProviderError, ProviderStatus
+from mapquery.models import Channel, ProviderError, ProviderResult, ProviderStatus
 
 
 def _slow(value: str, delay: float) -> str:
@@ -101,3 +101,36 @@ def test_the_channel_is_direct_when_it_is_not_given() -> None:
     results = run_many({"baidu": lambda: "ok"}, jobs=1)
 
     assert results["baidu"].channel == Channel.DIRECT
+
+
+def test_a_result_of_the_task_keeps_the_channel_of_the_provider() -> None:
+    """A task that gives its own result still gets the channel of the map.
+
+    The result of a task carries no channel of its own, so it must not
+    keep the default one when the provider really used the official
+    channel.
+    """
+    def task() -> ProviderResult:
+        """Return a result of its own."""
+        return ProviderResult(provider="amap", status=ProviderStatus.OK, data="ok")
+
+    results = run_many(
+        {"amap": task},
+        jobs=1,
+        channels={"amap": Channel.OFFICIAL},
+    )
+
+    assert results["amap"].channel == Channel.OFFICIAL
+    assert results["amap"].status == ProviderStatus.OK
+    assert results["amap"].data == "ok"
+
+
+def test_a_result_of_the_task_keeps_the_direct_channel() -> None:
+    """A result of a task on the direct channel stays on it."""
+    def task() -> ProviderResult:
+        """Return a result of its own."""
+        return ProviderResult(provider="amap", status=ProviderStatus.OK, data="ok")
+
+    results = run_many({"amap": task}, jobs=1, channels={"amap": Channel.DIRECT})
+
+    assert results["amap"].channel == Channel.DIRECT

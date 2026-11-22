@@ -176,3 +176,47 @@ def test_the_data_sources_point_at_a_script_that_is_in_the_repository() -> None:
 def test_the_config_file_is_never_in_the_repository(name: str) -> None:
     """The file with the keys of the user is never in the repository."""
     assert name not in every_file_of_the_repo()
+
+
+def test_the_exit_codes_of_the_readme_agree_with_the_matrix_rule() -> None:
+    """The exit code table says the same thing as the matrix section.
+
+    The matrix can stop with the code 1 when every provider answered and
+    simply did not find the place, so the table must not say that the
+    code 1 only means "every provider failed".
+    """
+    text = read(README)
+
+    assert "| 1 | Every provider failed." not in text
+    assert "no provider answered with data" in text.lower()
+    assert "the matrix could not find the places" in text
+
+
+def test_the_plan_says_the_same_thing_about_the_exit_codes() -> None:
+    """The plan and the README use the same rule for the exit codes."""
+    text = read(PLAN)
+
+    assert "`1` = all providers failed" not in text
+    assert "no provider answered with data" in text
+
+
+def test_the_plan_does_not_promise_a_types_filter() -> None:
+    """The plan does not advertise an option that the tool does not have."""
+    text = read(PLAN)
+
+    assert "[--types T]" not in text
+    # The plan says why the filter is not part of this version.
+    assert "types filter" in text
+
+
+def test_the_readme_says_that_the_weather_is_always_amap() -> None:
+    """The weather command is an Amap command, and the README says so."""
+    text = read(README)
+
+    assert "The weather is always Amap." in text
+
+
+def test_the_trees_hold_the_conftest_of_the_tests() -> None:
+    """The conftest of the tests is in both trees."""
+    assert "conftest.py" in layout_files(read(README))
+    assert "conftest.py" in layout_files(read(PLAN))

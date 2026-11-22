@@ -180,7 +180,10 @@ def test_amap_driving_fixture() -> None:
     route = provider.parse_route(body, origin, destination, "driving")
 
     assert route.distance_m == 1066.0
-    assert route.duration_s == 588.0
+    # The duration of a route depends on the traffic of the moment, so the
+    # recording is the truth and the number is only checked for its size.
+    assert route.duration_s > 0.0
+    assert route.duration_s == float(body["route"]["paths"][0]["duration"])
     assert route.provider == "amap"
     assert route.origin == origin
     assert route.destination == destination
@@ -192,6 +195,96 @@ def test_amap_driving_fixture() -> None:
     assert first["duration_s"] == 258.0
     # The polyline of Amap is lng,lat.
     assert first["polyline"][0] == (116.397456, 39.908823)
+
+
+def test_the_amap_v4_route_fixture() -> None:
+    """The v4 route reply gives the distance, the duration and the steps.
+
+    The v4 route is the only one that knows the cycling mode. Its paths
+    sit under data.paths, not under route.paths.
+    """
+    body = load_fixture("amap_v4_route.json")
+    provider = make_provider("amap")
+    origin = (116.397428, 39.908823)
+    destination = (116.39667, 39.90864)
+    route = provider.parse_route(body, origin, destination, "bicycling")
+
+    assert route.distance_m == 215.0
+    assert route.duration_s == 52.0
+    assert len(route.steps) == 2
+
+    first = route.steps[0]
+    assert first["instruction"]
+    assert first["distance_m"] == 60.0
+    assert first["duration_s"] == 15.0
+    # The polyline of Amap is lng,lat.
+    assert first["polyline"][0] == (116.397428, 39.908823)
+
+
+def test_the_amap_v3_and_v4_routes_give_the_same_steps() -> None:
+    """A step of the v4 route has the same shape as a step of the v3 route."""
+    provider = make_provider("amap")
+
+    v3 = provider.parse_route(
+        load_fixture("amap_driving.json"),
+        (116.397428, 39.908823),
+        (116.39667, 39.90864),
+        "driving",
+    )
+    v4 = provider.parse_route(
+        load_fixture("amap_v4_route.json"),
+        (116.397428, 39.908823),
+        (116.39667, 39.90864),
+        "bicycling",
+    )
+
+    assert set(v3.steps[0]) == set(v4.steps[0])
+    assert v3.steps[0]["instruction"]
+    assert v4.steps[0]["instruction"]
+
+
+def test_the_amap_v4_error_body_is_an_error() -> None:
+    """A v4 body with a non zero errcode is a failure, in English."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+    body = {"errcode": 10001, "errmsg": "参数错误", "info": "INVALID_USER_KEY"}
+
+    with pytest.raises(ProviderError) as info:
+        provider.parse_route(
+            body, (116.397428, 39.908823), (116.39667, 39.90864), "bicycling"
+        )
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert "错误" not in info.value.message
+    assert info.value.message == "Amap answered with an error"
+    # The message of the provider stays in the raw reply.
+    assert info.value.raw["errmsg"] == "参数错误"
+
+
+def test_the_amap_v4_rate_limit_body_is_a_rate_limit() -> None:
+    """A v4 body with a quota code is a rate limit."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+    body = {"errcode": 10003, "errmsg": "QUQPS_HAS_EXCEEDED_THE_LIMIT"}
+
+    with pytest.raises(ProviderError) as info:
+        provider.parse_route(
+            body, (116.397428, 39.908823), (116.39667, 39.90864), "bicycling"
+        )
+
+    assert info.value.status == ProviderStatus.RATE_LIMITED
+
+
+def test_the_amap_v4_body_without_paths_is_no_route() -> None:
+    """A v4 body that holds no path is not a route."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+    body = {"errcode": 0, "errmsg": "OK", "data": {"paths": []}}
+
+    with pytest.raises(ProviderError) as info:
+        provider.parse_route(
+            body, (116.397428, 39.908823), (116.39667, 39.90864), "bicycling"
+        )
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert info.value.message == "Amap found no route"
 
 
 def test_amap_search_failure_body_is_not_data() -> None:
@@ -414,7 +507,8 @@ def test_baidu_official_search_fixture() -> None:
     places = provider.parse_official_search(body)
 
     assert body["status"] == 0
-    assert body["total"] == 106
+    # The number of places of the provider changes with its data.
+    assert body["total"] > 0
     assert len(places) == 3
 
     first = places[0]

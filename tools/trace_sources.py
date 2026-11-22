@@ -12,6 +12,7 @@ Usage:
 """
 
 import pathlib
+import re
 import time
 import urllib.parse
 from typing import Tuple
@@ -32,6 +33,31 @@ AMAP_KEY = "2f282f369e388ef01bae260cbc35edce"
 TENCENT_KEY = "4VQBZ-ZGO3G-VGSQE-ILN4G-LWFUK-5WB7H"
 BAIDU_AK = "8z3RxyDq3sseF20zMZcBxkzhfTdAeSq7"
 
+# The mask that is written instead of a key. The name says which key it
+# was, so the fixture stays readable.
+MASK = "MASKED-{0}"
+
+# The keys of this script and the mask that hides each of them.
+SECRET_KEYS = {
+    AMAP_KEY: MASK.format("AMAP-FRONT-END-KEY"),
+    TENCENT_KEY: MASK.format("TENCENT-FRONT-END-KEY"),
+    BAIDU_AK: MASK.format("BAIDU-FRONT-END-AK"),
+}
+
+# The names of the query string parameters that hold a key. A reply that
+# echoes the request URL carries the key in one of them.
+SECRET_PARAMS = ("key", "ak", "sk", "sig", "signature", "secret", "token")
+
+# The pattern of such a parameter in a reply.
+SECRET_PATTERN = re.compile(
+    r"(?i)\b({0})=([^&\"'\s<>]+)".format("|".join(SECRET_PARAMS))
+)
+
+# The pattern of such a field in a JSON reply.
+SECRET_JSON_PATTERN = re.compile(
+    r"(?i)(\"({0})\"\s*:\s*\")([^\"]*)(\")".format("|".join(SECRET_PARAMS))
+)
+
 # The parameter set that the Amap web page sends. Without platform=JS the
 # proxy answers USERKEY_PLAT_NOMATCH.
 AMAP_JS = "platform=JS&s=rsv3&logversion=2.0&sdkversion=2.0&appname=mapquery&cetype=unify"
@@ -45,8 +71,45 @@ def quote(text: str) -> str:
     return urllib.parse.quote(text)
 
 
+def _mask_param(match: "re.Match[str]") -> str:
+    """Return one query string parameter with its value masked."""
+    value = match.group(2)
+    if value.startswith("MASKED"):
+        return match.group(0)
+    return "{0}={1}".format(match.group(1), MASK.format("SECRET-KEY"))
+
+
+def _mask_json_field(match: "re.Match[str]") -> str:
+    """Return one JSON field with its value masked."""
+    value = match.group(3)
+    if value.startswith("MASKED"):
+        return match.group(0)
+    return "{0}{1}{2}".format(match.group(1), MASK.format("SECRET-KEY"), match.group(4))
+
+
+def scrub(text: str) -> str:
+    """Return the reply without any key.
+
+    A reply can echo the request URL, and the URL holds the key. Every
+    key value is replaced by a mask, so a recorded fixture can never hold
+    a full key. The known keys are masked by name, and every parameter of
+    a query string and every field of a JSON body that holds a key is
+    masked as well.
+    """
+    if not text:
+        return text
+    for key, mask in SECRET_KEYS.items():
+        text = text.replace(key, mask)
+    text = SECRET_PATTERN.sub(_mask_param, text)
+    return SECRET_JSON_PATTERN.sub(_mask_json_field, text)
+
+
 def grab(name: str, url: str, referer: str, sleep: float = 2.0) -> Tuple[int, str]:
-    """Call one url and save the reply as a fixture."""
+    """Call one url and save the reply as a fixture.
+
+    The reply is scrubbed before it is written, so the fixture never holds
+    a full key.
+    """
     time.sleep(sleep)
     try:
         response = SESSION.get(url, headers={"Referer": referer}, timeout=25)
@@ -55,6 +118,7 @@ def grab(name: str, url: str, referer: str, sleep: float = 2.0) -> Tuple[int, st
     except Exception as exc:  # the script must not die on one bad call
         body = "ERROR {0}".format(type(exc).__name__)
         code = 0
+    body = scrub(body)
     FIXTURES.mkdir(parents=True, exist_ok=True)
     (FIXTURES / (name + ".json")).write_text(body, encoding="utf-8")
     print("{0:28s} http={1} len={2:7d} {3}".format(name, code, len(body), body[:60].replace("\n", " ")))

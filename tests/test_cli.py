@@ -511,6 +511,81 @@ def test_the_matrix_says_when_no_provider_answers(
     assert "amap: error" in captured.out
 
 
+def test_the_matrix_failure_shows_the_verbose_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The failure path of the matrix shows the verbose lines too."""
+    providers = {
+        "baidu": GeoProvider("baidu", status=ProviderStatus.RATE_LIMITED),
+        "amap": GeoProvider("amap", status=ProviderStatus.ERROR),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--providers",
+            "baidu,amap",
+            "--verbose",
+            "--json",
+            "matrix",
+            "--from",
+            "天安门",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "baidu: rate_limited" in error
+    assert "baidu: channel direct" in error
+    assert "attempt" in error
+
+
+def test_the_weather_command_says_that_only_amap_can_do_it(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The weather is always Amap, so another list is a usage mistake."""
+    code = main(["--providers", "tencent", "weather", "110101"])
+
+    assert code == 2
+    error = capsys.readouterr().err
+    assert "Only Amap can do the weather" in error
+    assert "tencent" in error
+
+
+def test_the_weather_command_uses_amap(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The weather of Amap is shown when Amap is selected."""
+    class WeatherProvider(FakeProvider):
+        """A provider that has the weather."""
+
+        def weather(self, adcode: str) -> Dict[str, Any]:
+            """Return the weather of an area code."""
+            return {"lives": [{"city": "北京", "weather": "晴", "temperature": "25"}]}
+
+    fake = WeatherProvider("amap", features={"weather"})
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--providers", "amap", "weather", "110101"])
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "amap: ok" in text
+    assert "晴" in text
+
+
 def test_the_matrix_lists_every_provider_that_was_asked(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -621,6 +696,20 @@ def test_an_empty_provider_list_is_a_usage_error(capsys: pytest.CaptureFixture) 
 
     assert code == 2
     assert "providers" in capsys.readouterr().err
+
+
+def test_a_stray_comma_names_the_empty_entry(capsys: pytest.CaptureFixture) -> None:
+    """The list is not empty, one of its entries is.
+
+    The message names the entry that is wrong, so the user knows what to
+    fix.
+    """
+    code = main(["--providers", "baidu,", "search", "天安门"])
+
+    assert code == 2
+    error = capsys.readouterr().err
+    assert "providers" in error
+    assert "position 2" in error
 
 
 def test_an_empty_keyword_of_compare_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:

@@ -360,13 +360,14 @@ def _selected_providers(args: argparse.Namespace) -> List[str]:
         return list(PROVIDER_NAMES)
 
     wanted = []
-    for part in str(raw).split(","):
+    for position, part in enumerate(str(raw).split(","), start=1):
         name = part.strip().lower()
         if not name:
+            # The list is not empty, one of its entries is. The entry that
+            # is wrong is named, so the user knows what to fix.
             raise UsageError(
-                "the providers must not be empty. Use one of {0}.".format(
-                    ", ".join(PROVIDER_NAMES)
-                )
+                "the providers list has an empty entry at position {0}. "
+                "Use one of {1}.".format(position, ", ".join(PROVIDER_NAMES))
             )
         if name not in PROVIDER_NAMES:
             raise UsageError(
@@ -534,7 +535,9 @@ def _add_http_state(
         state = settings.http.state_for(name)
         if not state:
             continue
-        if state.get("attempts"):
+        if "attempts" in state:
+            # An answer that came from the cache made no request, so it
+            # has zero attempts. That zero is a fact, so it is copied too.
             result.attempts = int(state["attempts"])
         if state.get("quota"):
             result.quota = dict(state["quota"])
@@ -987,6 +990,8 @@ def _matrix_failed(
         return 1
 
     print(render_status_line(results), file=sys.stderr)
+    if getattr(args, "verbose", False):
+        print(render_verbose_details(results), file=sys.stderr)
     print(message, file=sys.stderr)
     print(render_result(rows, columns, payload, fmt))
     return 1
@@ -1278,9 +1283,24 @@ def _flatten_districts(provider: str, node: Any, depth: int = 0) -> List[Dict[st
 
 
 def _cmd_weather(args: argparse.Namespace) -> int:
-    """Run the weather command."""
+    """Run the weather command.
+
+    Only Amap can do the weather. The flag of the providers is respected:
+    when Amap is not in the list, the command stops and says that the
+    selected providers cannot do the weather.
+    """
     settings = Settings(args)
+    providers = _selected_providers(args)
     adcode = _text_of(args.adcode, "area code")
+
+    if "amap" not in providers:
+        print(
+            "Only Amap can do the weather. It is not in the selected providers: {0}.".format(
+                ", ".join(providers)
+            ),
+            file=sys.stderr,
+        )
+        return 2
 
     def action(provider: Provider) -> Dict[str, Any]:
         return provider.weather(adcode)
