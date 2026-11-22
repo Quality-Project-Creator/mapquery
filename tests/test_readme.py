@@ -161,11 +161,15 @@ def test_the_layout_of_the_plan_only_names_files_that_exist() -> None:
 
 
 def test_the_data_sources_point_at_a_script_that_is_in_the_repository() -> None:
-    """The notes of the trace point at a script that is really there."""
+    """The notes of the trace point at scripts that are really there."""
     text = read(DATA_SOURCES)
 
-    assert "tools/trace_sources.py" not in text
+    assert "tools/trace_sources.py" in text
     assert "tools/smoke.py" in text
+
+    # Every script the notes name must exist in the repository.
+    for name in ("trace_sources.py", "smoke.py"):
+        assert os.path.isfile(os.path.join(ROOT, "tools", name))
 
 
 @pytest.mark.parametrize("name", ["config.toml"])

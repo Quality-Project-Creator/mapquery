@@ -284,11 +284,12 @@ metres, this is the first thing to look at.
 
 ## Reproducing the trace
 
-`tools/smoke.py` calls every provider once and prints one status line for
-each of them. It sleeps between the calls on purpose: the shared keys
-belong to live websites, and hammering them would break the tool for
-everyone.
+`tools/trace_sources.py` calls every route in this document once and writes the
+replies into `tests/fixtures/`. It sleeps between the calls on purpose: the shared
+keys belong to live websites, and hammering them would break the tool for everyone.
 
-The script that recorded the raw samples of this document is not part of
-the repository. The answers that the tests use are the files under
-`tests/fixtures/`.
+`tools/smoke.py` calls every provider once and prints one status line for each of
+them, without writing anything.
+
+Run the trace when a provider changes something, then check the diff of the
+fixtures before you trust it.
