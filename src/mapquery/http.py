@@ -179,10 +179,16 @@ class HttpClient:
         referer: Optional[str] = None,
         timeout: Optional[float] = None,
         provider: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Any:
         """Fetch a URL and return the parsed JSON body."""
         return self.request_json(
-            url, params=params, referer=referer, timeout=timeout, provider=provider
+            url,
+            params=params,
+            referer=referer,
+            timeout=timeout,
+            provider=provider,
+            headers=headers,
         ).data
 
     def request_json(
@@ -192,17 +198,23 @@ class HttpClient:
         referer: Optional[str] = None,
         timeout: Optional[float] = None,
         provider: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> JsonResponse:
         """Fetch a URL and return the JSON body with a few extra details.
 
         It retries on a timeout, on HTTP 429, on HTTP 5xx and when the
         provider body says the rate is too high.
+
+        The extra headers are sent with the request. They are used for the
+        headers a provider asks for, such as the Origin header of Amap.
         """
         attempts = max(1, self.config.retries + 1)
         request_timeout = timeout if timeout is not None else self.timeout
-        headers: Dict[str, str] = {}
+        request_headers: Dict[str, str] = {}
         if referer:
-            headers["Referer"] = referer
+            request_headers["Referer"] = referer
+        if headers:
+            request_headers.update(headers)
 
         started = time.monotonic()
         for attempt in range(1, attempts + 1):
@@ -211,7 +223,7 @@ class HttpClient:
 
             try:
                 response = self.session.get(
-                    url, params=params, headers=headers, timeout=request_timeout
+                    url, params=params, headers=request_headers, timeout=request_timeout
                 )
             except requests.Timeout:
                 if attempt < attempts:

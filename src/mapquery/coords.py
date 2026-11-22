@@ -49,8 +49,14 @@ def is_outside_china(lng: float, lat: float) -> bool:
 
 
 def _transform_lat(x: float, y: float) -> float:
-    """Return the latitude part of the GCJ-02 offset."""
-    return (
+    """Return the latitude part of the GCJ-02 offset.
+
+    This is the full reference form. A truncated variant exists that drops
+    the sine terms. It drifts 170 to 330 m from the reference form, which is
+    far too much for a tool that compares providers, so the full form is used
+    on purpose.
+    """
+    ret = (
         -100.0
         + 2.0 * x
         + 3.0 * y
@@ -58,11 +64,25 @@ def _transform_lat(x: float, y: float) -> float:
         + 0.1 * x * y
         + 0.2 * math.sqrt(abs(x))
     )
+    ret += (
+        20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)
+    ) * 2.0 / 3.0
+    ret += (
+        20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)
+    ) * 2.0 / 3.0
+    ret += (
+        160.0 * math.sin(y / 12.0 * math.pi) + 320 * math.sin(y * math.pi / 30.0)
+    ) * 2.0 / 3.0
+    return ret
 
 
 def _transform_lng(x: float, y: float) -> float:
-    """Return the longitude part of the GCJ-02 offset."""
-    return (
+    """Return the longitude part of the GCJ-02 offset.
+
+    This is the full reference form. The truncated variant drops the sine
+    terms and drifts 170 to 330 m, so the full form is used on purpose.
+    """
+    ret = (
         300.0
         + x
         + 2.0 * y
@@ -70,6 +90,16 @@ def _transform_lng(x: float, y: float) -> float:
         + 0.1 * x * y
         + 0.1 * math.sqrt(abs(x))
     )
+    ret += (
+        20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)
+    ) * 2.0 / 3.0
+    ret += (
+        20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)
+    ) * 2.0 / 3.0
+    ret += (
+        150.0 * math.sin(x / 12.0 * math.pi) + 300.0 * math.sin(x / 30.0 * math.pi)
+    ) * 2.0 / 3.0
+    return ret
 
 
 def wgs84_to_gcj02(lng: float, lat: float) -> Coord:

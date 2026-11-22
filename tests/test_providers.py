@@ -1,0 +1,402 @@
+"""Tests for the providers.
+
+Every test reads a recorded fixture. No test touches the network.
+"""
+
+import json
+import os
+from typing import Any, Optional
+
+import pytest
+
+from mapquery.config import ENV_VARS, Config
+from mapquery.coords import bd09_to_gcj02, gcj02_to_bd09, haversine_m
+from mapquery.http import HttpClient
+from mapquery.models import Channel, ProviderError, ProviderStatus
+from mapquery.providers import available_providers, get_provider
+from mapquery.providers.baidu import BaiduProvider
+from mapquery.mercator import mc_to_ll
+
+# The folder with the recorded replies.
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+# The Tiananmen gate in GCJ-02. It comes from the Baidu live POI payload.
+TIANANMEN = (116.3975904, 39.9087759)
+
+
+def load_fixture(name: str) -> Any:
+    """Return the parsed content of one fixture file."""
+    with open(os.path.join(FIXTURES, name), "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def load_fixture_text(name: str) -> str:
+    """Return the raw text of one fixture file."""
+    with open(os.path.join(FIXTURES, name), "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def try_json(text: str) -> Any:
+    """Return the parsed text. Return None when the text is not JSON."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def make_provider(
+    name: str,
+    channel: Optional[Channel] = None,
+    **keys: str,
+) -> Any:
+    """Return a provider that never calls the network."""
+    config = Config(**keys)
+    http = HttpClient(config)
+    return get_provider(name, config, http, channel)
+
+
+# ----------------------------------------------------------------------
+# Baidu
+# ----------------------------------------------------------------------
+
+
+def test_baidu_search_fixture() -> None:
+    """The recorded POI list gives the Tiananmen gate in GCJ-02."""
+    body = load_fixture("baidu_search.json")
+    provider = make_provider("baidu")
+    places = provider.parse_search_places(body)
+
+    assert len(places) == 10
+    first = places[0]
+    assert first.name == "天安门"
+    assert first.provider == "baidu"
+    assert first.category == "旅游景点;文物古迹"
+    assert first.uid
+
+    # The position comes from Baidu Mercator metres and then from BD-09.
+    assert haversine_m(first.lng, first.lat, TIANANMEN[0], TIANANMEN[1]) < 50.0
+
+    # The raw record of the provider is kept.
+    assert first.raw["uid"] == "65e1ee886c885190f60e77ff"
+
+
+def test_baidu_search_uses_the_best_position() -> None:
+    """The best of the three position fields is used.
+
+    The first POI of the recorded list holds the same place three times:
+    in navi_xy.diPoint, in point and in the top level x and y. The first
+    one is the most precise one.
+    """
+    body = load_fixture("baidu_search.json")
+    provider = make_provider("baidu")
+    entry = body["content"][0]
+    mercator = provider._mercator_of(entry)
+
+    assert mercator == (12958170.88, 4825940.97)
+
+    # The second field of the same POI is rounded to whole metres.
+    entry["ext"]["detail_info"].pop("navi_xy")
+    assert provider._mercator_of(entry) == (12958200.0, 4825940.0)
+
+    # The top level fields hold the same value times 100.
+    entry["ext"]["detail_info"].pop("point")
+    assert provider._mercator_of(entry) == (12958170.88, 4825940.97)
+
+
+def test_baidu_geocode_fixture() -> None:
+    """The recorded geocode reply gives the matched name and the position."""
+    body = load_fixture("baidu_geocode.json")
+    provider = make_provider("baidu")
+    result = provider.parse_geocode(body)
+
+    # The matched name comes from content.wd.
+    assert result.address == "天安门广场"
+
+    # The recorded reply matched the square, not the gate. The position is
+    # 116.404177, 39.909652 in BD-09. The gate is 614 metres north of it.
+    bd_lng, bd_lat = gcj02_to_bd09(result.lng, result.lat)
+    assert haversine_m(bd_lng, bd_lat, 116.404177, 39.909652) < 1.0
+
+    # The same place in GCJ-02 is close to the answer of Amap.
+    assert haversine_m(result.lng, result.lat, 116.397755, 39.903182) < 50.0
+
+
+def test_baidu_geocode_uses_the_mercator_value() -> None:
+    """The coordinate of the reply is a Baidu Mercator value."""
+    body = load_fixture("baidu_geocode.json")
+    provider = make_provider("baidu")
+    result = provider.parse_geocode(body)
+
+    bd_lng, bd_lat = mc_to_ll(12958194.75, 4825150.68)
+    expected = bd09_to_gcj02(bd_lng, bd_lat)
+    assert abs(result.lng - expected[0]) < 1e-9
+    assert abs(result.lat - expected[1]) < 1e-9
+
+
+def test_baidu_reverse_fixture() -> None:
+    """The recorded reverse reply gives the position in GCJ-02.
+
+    The recorded request had the two numbers in the wrong order, so the
+    recorded position is out of range. The parser still reads it and
+    converts it.
+    """
+    body = load_fixture("baidu_reverse.json")
+    provider = make_provider("baidu")
+    result = provider.parse_reverse(body)
+
+    location = body["result"]["location"]
+    expected = bd09_to_gcj02(location["lng"], location["lat"])
+    assert abs(result.lng - expected[0]) < 1e-9
+    assert abs(result.lat - expected[1]) < 1e-9
+
+    # The recorded reply has no address, so there is nothing to show.
+    assert result.address == ""
+
+
+# ----------------------------------------------------------------------
+# Amap
+# ----------------------------------------------------------------------
+
+
+def test_amap_geocode_fixture() -> None:
+    """The recorded geocode reply gives the square in GCJ-02."""
+    body = load_fixture("amap_geocode.json")
+    provider = make_provider("amap")
+    result = provider.parse_geocode(body)
+
+    assert result.address == "北京市东城区天安门广场"
+    # The recorded reply holds 39.903182. The position of the square in
+    # other references is 39.908807, which is the gate 625 metres north.
+    assert abs(result.lng - 116.397755) < 1e-6
+    assert abs(result.lat - 39.903182) < 1e-6
+
+
+def test_amap_driving_fixture() -> None:
+    """The recorded driving route gives the distance and the duration."""
+    body = load_fixture("amap_driving.json")
+    provider = make_provider("amap")
+    origin = (116.397428, 39.908823)
+    destination = (116.39667, 39.90864)
+    route = provider.parse_route(body, origin, destination, "driving")
+
+    assert route.distance_m == 1066.0
+    assert route.duration_s == 588.0
+    assert route.provider == "amap"
+    assert route.origin == origin
+    assert route.destination == destination
+
+    assert route.steps
+    first = route.steps[0]
+    assert first["instruction"]
+    assert first["distance_m"] == 436.0
+    assert first["duration_s"] == 258.0
+    # The polyline of Amap is lng,lat.
+    assert first["polyline"][0] == (116.397456, 39.908823)
+
+
+def test_amap_search_failure_body_is_not_data() -> None:
+    """The recorded 403 body of the POI search must never be read as data."""
+    text = load_fixture_text("amap_search.json")
+    assert "403 Forbidden" in text
+    body = try_json(text)
+    assert body is None or str(body.get("status")) != "1"
+
+    provider = make_provider("amap")
+    with pytest.raises(ProviderError) as info:
+        provider.search_places("天安门")
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+
+def test_amap_reverse_failure_body_is_not_data() -> None:
+    """The recorded risk control body must never be read as data."""
+    text = load_fixture_text("amap_reverse.json")
+    assert "rgv587_flag" in text
+    body = try_json(text)
+    assert body is None or str(body.get("status")) != "1"
+
+    provider = make_provider("amap")
+    with pytest.raises(ProviderError) as info:
+        provider.reverse_geocode(116.397755, 39.903182)
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+
+def test_amap_parser_refuses_a_failure_body() -> None:
+    """The official parser also refuses a body that is not map data."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+
+    # A body without a POI list gives no places.
+    assert provider.parse_search({}) == []
+
+    # A body without a geocode list is an error, not a place.
+    with pytest.raises(ProviderError):
+        provider.parse_geocode({})
+
+    # A body that says it failed is an error, not an empty answer.
+    with pytest.raises(ProviderError) as info:
+        provider.parse_search({"status": "0", "info": "INVALID_USER_KEY"})
+    assert info.value.status == ProviderStatus.ERROR
+
+
+# ----------------------------------------------------------------------
+# Tencent
+# ----------------------------------------------------------------------
+
+
+def test_tencent_suggest_fixture() -> None:
+    """The recorded suggestion reply gives the Tiananmen gate in GCJ-02."""
+    body = load_fixture("tencent_suggest.json")
+    provider = make_provider("tencent")
+    places = provider.parse_search(body)
+
+    assert len(places) == 10
+    first = places[0]
+    assert first.name == "天安门"
+    assert abs(first.lng - 116.39747) < 1e-6
+    assert abs(first.lat - 39.908823) < 1e-6
+    assert first.category == "旅游景点:国家级景点"
+
+    # The count of the provider is at the top level of the reply.
+    assert body["count"] == 100
+
+
+def test_tencent_reverse_fixture() -> None:
+    """The recorded reverse reply gives the address of the gate."""
+    body = load_fixture("tencent_reverse.json")
+    provider = make_provider("tencent")
+    result = provider.parse_reverse(body)
+
+    assert result.address == "北京市东城区西长安街"
+    assert abs(result.lng - 116.39747) < 1e-6
+    assert abs(result.lat - 39.908823) < 1e-6
+
+
+def test_tencent_rate_limit_bodies_are_rate_limits() -> None:
+    """The recorded Tencent bodies with status 120 are rate limits."""
+    provider = make_provider("tencent")
+
+    body = load_fixture("tencent_geocode.json")
+    assert body["status"] == 120
+    with pytest.raises(ProviderError) as info:
+        provider.parse_geocode(body)
+    assert info.value.status == ProviderStatus.RATE_LIMITED
+
+    body = load_fixture("tencent_driving.json")
+    assert body["status"] == 120
+    with pytest.raises(ProviderError) as info:
+        provider.parse_route(body, (116.39747, 39.908823), (116.397755, 39.903182))
+    assert info.value.status == ProviderStatus.RATE_LIMITED
+
+
+def test_tencent_empty_search_body_is_not_an_error() -> None:
+    """The place/v1/search route answers with an empty set for this key."""
+    body = load_fixture("tencent_search.json")
+    provider = make_provider("tencent")
+    assert provider.parse_search(body) == []
+
+
+# ----------------------------------------------------------------------
+# The channels
+# ----------------------------------------------------------------------
+
+
+def test_channel_is_direct_without_a_key(monkeypatch: Any) -> None:
+    """Without a key the tool uses the direct channel."""
+    monkeypatch.setenv("MAPQUERY_CONFIG", "/nonexistent/mapquery-config.toml")
+    for name in ENV_VARS.values():
+        monkeypatch.delenv(name, raising=False)
+
+    config = Config.load()
+    http = HttpClient(config)
+    for name in available_providers():
+        provider = get_provider(name, config, http)
+        assert provider.active_channel() == Channel.DIRECT
+
+
+def test_channel_is_official_with_a_key(monkeypatch: Any) -> None:
+    """With a key the tool uses the official channel."""
+    monkeypatch.setenv("MAPQUERY_CONFIG", "/nonexistent/mapquery-config.toml")
+    monkeypatch.setenv("BAIDU_MAP_AK", "test-ak")
+    monkeypatch.setenv("AMAP_API_KEY", "test-key")
+    monkeypatch.setenv("TENCENT_MAP_KEY", "test-key")
+
+    config = Config.load()
+    http = HttpClient(config)
+    for name in available_providers():
+        provider = get_provider(name, config, http)
+        assert provider.active_channel() == Channel.OFFICIAL
+
+
+def test_the_wanted_channel_wins(monkeypatch: Any) -> None:
+    """A channel that the user asks for is used."""
+    monkeypatch.setenv("BAIDU_MAP_AK", "test-ak")
+    config = Config.load()
+    http = HttpClient(config)
+    provider = get_provider("baidu", config, http, Channel.DIRECT)
+    assert provider.active_channel() == Channel.DIRECT
+
+
+# ----------------------------------------------------------------------
+# The features
+# ----------------------------------------------------------------------
+
+
+def test_the_direct_channel_has_the_traced_features() -> None:
+    """Every provider shows what its direct channel can do."""
+    baidu = make_provider("baidu")
+    assert baidu.supports("search") is True
+    assert baidu.supports("geocode") is True
+    assert baidu.supports("reverse") is True
+    # The qt=nav route of Baidu answers with result.error = -2.
+    assert baidu.supports("route") is False
+
+    amap = make_provider("amap")
+    assert amap.supports("geocode") is True
+    assert amap.supports("route") is True
+    # The POI search answers with HTTP 403 and the reverse geocode answers
+    # with a risk control body.
+    assert amap.supports("search") is False
+    assert amap.supports("reverse") is False
+
+    tencent = make_provider("tencent")
+    assert tencent.supports("search") is True
+    assert tencent.supports("geocode") is True
+    assert tencent.supports("reverse") is True
+    assert tencent.supports("route") is True
+
+
+def test_the_official_channel_has_more_features() -> None:
+    """The official channel can do the features the direct one cannot."""
+    baidu = make_provider("baidu", channel=Channel.OFFICIAL, baidu_ak="test-ak")
+    assert baidu.supports("route") is True
+
+    amap = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+    assert amap.supports("search") is True
+    assert amap.supports("reverse") is True
+    assert amap.supports("district") is True
+    assert amap.supports("weather") is True
+
+
+def test_a_feature_that_is_not_supported_raises_an_error() -> None:
+    """A feature the channel cannot do raises ProviderError."""
+    baidu = make_provider("baidu")
+    with pytest.raises(ProviderError) as info:
+        baidu.route((116.39747, 39.908823), (116.397755, 39.903182))
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+    amap = make_provider("amap")
+    with pytest.raises(ProviderError) as info:
+        amap.district("北京")
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+    tencent = make_provider("tencent")
+    with pytest.raises(ProviderError) as info:
+        tencent.weather("110101")
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+
+def test_the_baidu_provider_is_the_one_of_the_registry() -> None:
+    """The registry gives the right class for every name."""
+    provider = make_provider("baidu")
+    assert isinstance(provider, BaiduProvider)
+    assert provider.name == "baidu"
+    assert provider.display_name == "Baidu Maps"
