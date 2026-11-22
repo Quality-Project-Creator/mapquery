@@ -239,6 +239,7 @@ correctly is the actual job.
 /workspace/mapquery/
 ├── pyproject.toml
 ├── README.md
+├── README.zh-CN.md               # the Chinese readme
 ├── .gitignore
 ├── docs/
 │   ├── PLAN.md                     # this file

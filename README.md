@@ -621,6 +621,7 @@ belong to live websites.
 mapquery/
 ├── pyproject.toml
 ├── README.md
+├── README.zh-CN.md                # the Chinese readme
 ├── docs/
 │   ├── PLAN.md                     # the plan of the version
 │   └── DATA_SOURCES.md             # the traced routes, with raw samples

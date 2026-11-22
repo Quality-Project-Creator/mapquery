@@ -220,3 +220,37 @@ def test_the_trees_hold_the_conftest_of_the_tests() -> None:
     """The conftest of the tests is in both trees."""
     assert "conftest.py" in layout_files(read(README))
     assert "conftest.py" in layout_files(read(PLAN))
+
+
+def test_the_chinese_readme_is_in_the_repository() -> None:
+    """The Chinese readme exists and covers the same ground."""
+    path = os.path.join(ROOT, "README.zh-CN.md")
+
+    assert os.path.isfile(path)
+    text = read(path)
+
+    # The sections that carry the contract must be there.
+    for heading in ("## 安装", "## 命令", "## 输出格式", "## 坐标系", "## 局限与实话"):
+        assert heading in text, heading
+
+    # It must point at the same scripts as the English one.
+    assert "tools/smoke.py" in text
+    assert "trace_sources.py" in text
+
+    # The tools folder must be named in the layout.
+    assert "tools/" in text
+
+
+def test_the_chinese_readme_holds_no_full_key() -> None:
+    """The Chinese readme must not hold a full front-end key."""
+    from mapquery.providers.direct_keys import (
+        AMAP_FRONTEND_KEY,
+        BAIDU_FRONTEND_AK,
+        TENCENT_FRONTEND_KEY,
+    )
+
+    text = read(os.path.join(ROOT, "README.zh-CN.md"))
+
+    assert AMAP_FRONTEND_KEY not in text
+    assert BAIDU_FRONTEND_AK not in text
+    assert TENCENT_FRONTEND_KEY not in text
