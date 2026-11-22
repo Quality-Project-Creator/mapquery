@@ -1,0 +1,223 @@
+"""Tests for the HTTP layer."""
+
+import time
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+from mapquery.config import Config
+from mapquery.http import (
+    HttpClient,
+    ProviderHTTPError,
+    RateLimiter,
+    RateLimitError,
+    is_rate_limited,
+    safe_url,
+)
+from mapquery.models import ProviderStatus
+
+
+class FakeResponse:
+    """A fake HTTP answer."""
+
+    def __init__(self, status_code: int = 200, body: Any = None, headers: Optional[Dict[str, str]] = None) -> None:
+        """Store the status, the body and the headers."""
+        self.status_code = status_code
+        self._body = body
+        self.headers = headers or {}
+        self.ok = 200 <= status_code < 300
+
+    def json(self) -> Any:
+        """Return the body."""
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+
+class FakeSession:
+    """A session that gives back prepared answers."""
+
+    def __init__(self, responses: List[FakeResponse]) -> None:
+        """Keep the answers and count the calls."""
+        self.responses = list(responses)
+        self.calls: List[Dict[str, Any]] = []
+
+    def get(self, url: str, params: Any = None, headers: Any = None, timeout: Any = None) -> FakeResponse:
+        """Return the next prepared answer."""
+        self.calls.append({"url": url, "params": params})
+        if not self.responses:
+            raise AssertionError("no answer left")
+        return self.responses.pop(0)
+
+
+class FakeClient(HttpClient):
+    """A client that never touches the network."""
+
+    def __init__(self, responses: List[FakeResponse], **kwargs: Any) -> None:
+        """Build a client with a fake session."""
+        super().__init__(**kwargs)
+        self.fake = FakeSession(responses)
+
+    @property
+    def session(self) -> FakeSession:  # type: ignore[override]
+        """Return the fake session."""
+        return self.fake
+
+
+def test_rate_limiter_never_goes_over_the_rate() -> None:
+    """Twelve calls at twenty per second take at least half a second."""
+    limiter = RateLimiter(20.0)
+
+    started = time.monotonic()
+    for _ in range(12):
+        limiter.acquire()
+    elapsed = time.monotonic() - started
+
+    assert elapsed >= 0.5
+
+
+def test_a_slow_rate_waits_longer() -> None:
+    """A slow provider makes the calls wait."""
+    limiter = RateLimiter(5.0)
+
+    started = time.monotonic()
+    for _ in range(3):
+        limiter.acquire()
+    elapsed = time.monotonic() - started
+
+    assert elapsed >= 0.3
+
+
+def test_rate_limit_body_detection() -> None:
+    """The rate limit bodies of the three providers are found."""
+    assert is_rate_limited({"status": 120}) is True
+    assert is_rate_limited({"infocode": "10003"}) is True
+    assert is_rate_limited({"status": 0}) is False
+
+
+def test_more_rate_limit_bodies_are_found() -> None:
+    """Every known rate limit code is found."""
+    assert is_rate_limited({"status": 4}) is True
+    assert is_rate_limited({"infocode": "10004"}) is True
+    assert is_rate_limited({"infocode": "10009"}) is True
+    assert is_rate_limited({"infocode": "10021"}) is True
+    assert is_rate_limited({"infocode": "10029"}) is True
+    assert is_rate_limited({"status": "1", "info": "OK"}) is False
+    assert is_rate_limited("not a dict") is False
+    assert is_rate_limited(None) is False
+
+
+def test_safe_url_hides_the_query() -> None:
+    """The query string is dropped, so a key in it stays out of messages."""
+    url = "https://apis.map.qq.com/ws/place/v1/suggestion?key=secret-value&keyword=x"
+    assert safe_url(url) == "https://apis.map.qq.com/ws/place/v1/suggestion"
+    assert "secret" not in safe_url(url)
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the retry backoff instant, so the tests stay fast."""
+    monkeypatch.setattr(HttpClient, "_backoff", lambda self, attempt: 0.0)
+
+
+def _client(responses: List[FakeResponse]) -> FakeClient:
+    """Return a client that gives back the prepared answers."""
+    return FakeClient(responses, config=Config(retries=2))
+
+
+def test_a_good_answer_is_returned() -> None:
+    """A normal answer comes back as parsed JSON."""
+    client = _client([FakeResponse(200, {"status": 0, "data": []})])
+
+    data = client.get_json("https://example.com/x")
+
+    assert data == {"status": 0, "data": []}
+    assert len(client.fake.calls) == 1
+
+
+def test_a_429_is_retried() -> None:
+    """A 429 is tried again and the second answer is used."""
+    client = _client([FakeResponse(429), FakeResponse(200, {"status": 0})])
+
+    data = client.get_json("https://example.com/x")
+
+    assert data == {"status": 0}
+    assert len(client.fake.calls) == 2
+
+
+def test_a_429_that_keeps_coming_raises_a_rate_limit_error() -> None:
+    """A rate limit that never ends gives a rate limit error."""
+    client = _client([FakeResponse(429), FakeResponse(429), FakeResponse(429)])
+
+    with pytest.raises(RateLimitError) as info:
+        client.get_json("https://example.com/x")
+
+    assert info.value.status == ProviderStatus.RATE_LIMITED
+    assert len(client.fake.calls) == 3
+
+
+def test_a_provider_rate_limit_body_is_retried() -> None:
+    """A body that says the rate is too high is tried again."""
+    client = _client([FakeResponse(200, {"status": 120}), FakeResponse(200, {"status": 0})])
+
+    data = client.get_json("https://example.com/x")
+
+    assert data == {"status": 0}
+    assert len(client.fake.calls) == 2
+
+
+def test_a_server_error_is_retried_and_then_reported() -> None:
+    """A 500 is tried again. It is not a rate limit."""
+    client = _client([FakeResponse(500), FakeResponse(500), FakeResponse(500)])
+
+    with pytest.raises(ProviderHTTPError) as info:
+        client.get_json("https://example.com/x")
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert len(client.fake.calls) == 3
+
+
+def test_a_bad_request_is_not_retried() -> None:
+    """A 400 is a user mistake, so it is not tried again."""
+    client = _client([FakeResponse(400)])
+
+    with pytest.raises(ProviderHTTPError):
+        client.get_json("https://example.com/x")
+
+    assert len(client.fake.calls) == 1
+
+
+def test_an_answer_that_is_not_json_is_reported() -> None:
+    """A page that is not JSON gives a clear error."""
+    client = _client([FakeResponse(200, None)])
+
+    with pytest.raises(ProviderHTTPError):
+        client.get_json("https://example.com/x")
+
+
+def test_a_key_never_shows_up_in_an_error_message() -> None:
+    """The key is not part of the message when something goes wrong."""
+    client = _client([FakeResponse(400)])
+    params = {"key": "secret-value", "keyword": "tiananmen"}
+
+    with pytest.raises(ProviderHTTPError) as info:
+        client.get_json("https://apis.map.qq.com/ws/place/v1/suggestion", params=params)
+
+    assert "secret-value" not in str(info.value)
+    assert "keyword" not in str(info.value)
+
+
+def test_the_retry_after_header_wins_over_the_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Retry-After header is used as the wait time."""
+    client = _client([FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(200, {})])
+    waits: List[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("mapquery.http.time.sleep", fake_sleep)
+
+    client.get_json("https://example.com/x")
+
+    assert waits == [7.0]
+

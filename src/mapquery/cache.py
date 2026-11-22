@@ -1,0 +1,128 @@
+"""A small disk cache for provider answers.
+
+The cache stores JSON files in a folder. The file name is a hash, so no
+key ever appears on disk. Secret looking fields are removed before a
+value is written.
+"""
+
+import hashlib
+import json
+import os
+import time
+from typing import Any, Dict, Optional
+
+# The default cache folder.
+DEFAULT_CACHE_DIR = "~/.cache/mapquery"
+
+# The default lifetime of a cached answer, in seconds.
+DEFAULT_TTL_SECONDS = 3600.0
+
+# Field names that must never be written to disk.
+SECRET_FIELDS = frozenset(
+    {
+        "key",
+        "ak",
+        "sk",
+        "sig",
+        "signature",
+        "secret",
+        "token",
+        "appkey",
+        "appsecret",
+        "password",
+    }
+)
+
+
+def cache_key(provider: str, channel: str, method: str, params: Dict[str, Any]) -> str:
+    """Return the hash of one request. The same request always gives the same hash."""
+    blob = json.dumps(
+        {
+            "provider": provider,
+            "channel": channel,
+            "method": method,
+            "params": params,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _scrub(value: Any) -> Any:
+    """Return the value without any secret looking field."""
+    if isinstance(value, dict):
+        clean = {}
+        for name, item in value.items():
+            if str(name).lower() in SECRET_FIELDS:
+                continue
+            clean[name] = _scrub(item)
+        return clean
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item) for item in value]
+    return value
+
+
+class Cache:
+    """A small file cache. It can be turned off with the enabled flag."""
+
+    def __init__(
+        self,
+        cache_dir: Optional[str] = None,
+        ttl: float = DEFAULT_TTL_SECONDS,
+        enabled: bool = True,
+    ) -> None:
+        """Set the folder, the lifetime in seconds, and the on or off flag."""
+        self.cache_dir = os.path.expanduser(cache_dir or DEFAULT_CACHE_DIR)
+        self.ttl = float(ttl)
+        self.enabled = bool(enabled)
+
+    def path_for(self, key: str) -> str:
+        """Return the file path of one cache key."""
+        return os.path.join(self.cache_dir, str(key) + ".json")
+
+    def get(self, key: str) -> Optional[Any]:
+        """Return the cached value. Return None when there is nothing to use."""
+        if not self.enabled:
+            return None
+
+        try:
+            with open(self.path_for(key), "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            return None
+
+        if not isinstance(record, dict):
+            return None
+
+        created = record.get("created")
+        if self.ttl > 0 and isinstance(created, (int, float)):
+            if (time.time() - created) > self.ttl:
+                return None
+
+        return record.get("value")
+
+    def set(self, key: str, value: Any) -> None:
+        """Store a value under the given key."""
+        if not self.enabled:
+            return
+
+        record = {"created": time.time(), "value": _scrub(value)}
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            with open(self.path_for(key), "w", encoding="utf-8") as handle:
+                json.dump(record, handle, ensure_ascii=False, default=str)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def clear(self) -> None:
+        """Remove every file in the cache folder."""
+        if not os.path.isdir(self.cache_dir):
+            return
+        for name in os.listdir(self.cache_dir):
+            if name.endswith(".json"):
+                try:
+                    os.remove(os.path.join(self.cache_dir, name))
+                except OSError:
+                    pass

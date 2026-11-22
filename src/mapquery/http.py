@@ -1,0 +1,312 @@
+"""The shared HTTP layer.
+
+One client for the whole tool. It keeps one session per thread, it limits
+the request rate per provider, and it retries with a backoff.
+
+Error messages never contain a full API key.
+"""
+
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
+from urllib.parse import urlsplit, urlunsplit
+
+import requests
+
+from .config import Config
+from .models import ProviderError, ProviderStatus
+
+# A normal desktop browser string. Some providers reject unknown clients.
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+# Amap codes that mean the request rate is too high.
+AMAP_RATE_LIMIT_CODES = frozenset({"10003", "10004", "10009", "10021", "10029"})
+
+# Tencent uses status 120 for a rate limit.
+TENCENT_RATE_LIMIT_STATUS = 120
+
+# Baidu uses status 4 for a rate limit.
+BAIDU_RATE_LIMIT_STATUS = 4
+
+# The first backoff wait, in seconds.
+BASE_BACKOFF = 0.5
+
+# The longest backoff wait, in seconds.
+MAX_BACKOFF = 8.0
+
+# The extra random part of a backoff wait, in seconds.
+JITTER = 0.25
+
+# The longest wait we take from a Retry-After header, in seconds.
+MAX_RETRY_DELAY = 60.0
+
+
+def is_rate_limited(body: Any) -> bool:
+    """Return True when the JSON body says the provider is rate limiting.
+
+    Tencent uses status 120. Amap uses infocode 10003, 10004, 10009,
+    10021 or 10029. Baidu uses status 4.
+    """
+    if not isinstance(body, dict):
+        return False
+
+    status = body.get("status")
+    if status is not None:
+        status_text = str(status)
+        if status_text in (str(TENCENT_RATE_LIMIT_STATUS), str(BAIDU_RATE_LIMIT_STATUS)):
+            return True
+
+    infocode = body.get("infocode")
+    if infocode is not None and str(infocode) in AMAP_RATE_LIMIT_CODES:
+        return True
+
+    return False
+
+
+def safe_url(url: str) -> str:
+    """Return the URL without the query string. Keeps secrets out of messages."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+class RateLimiter:
+    """A token bucket. It limits how fast one provider is called."""
+
+    def __init__(self, rate_per_second: float, burst: Optional[float] = None) -> None:
+        """Set the rate in requests per second. The burst is the bucket size."""
+        self.rate_per_second = float(rate_per_second)
+        if burst is None:
+            self.burst = 1.0
+        else:
+            self.burst = max(1.0, float(burst))
+        self._tokens = self.burst
+        self._updated = time.monotonic()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        """Wait until one request is allowed."""
+        if self.rate_per_second <= 0:
+            return
+
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                self._tokens = min(
+                    self.burst, self._tokens + (now - self._updated) * self.rate_per_second
+                )
+                self._updated = now
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return
+                wait = (1.0 - self._tokens) / self.rate_per_second
+            time.sleep(wait)
+
+
+@dataclass
+class JsonResponse:
+    """One parsed JSON answer, with a few extra details."""
+
+    data: Any = None
+    status_code: int = 0
+    quota: Dict[str, Any] = field(default_factory=dict)
+    elapsed_ms: int = 0
+    attempts: int = 0
+
+
+class RateLimitError(ProviderError):
+    """The provider says the request rate is too high."""
+
+    def __init__(self, message: str) -> None:
+        """Mark the error as a rate limit."""
+        super().__init__(message, ProviderStatus.RATE_LIMITED)
+
+
+class ProviderHTTPError(ProviderError):
+    """The provider answered with a bad HTTP status."""
+
+    def __init__(self, message: str, status_code: int = 0) -> None:
+        """Store the HTTP status code."""
+        super().__init__(message, ProviderStatus.ERROR)
+        self.status_code = status_code
+
+
+class HttpClient:
+    """A small HTTP client with retries and rate limits."""
+
+    def __init__(self, config: Optional[Config] = None, timeout: Optional[float] = None) -> None:
+        """Use the given config, or load one from the environment."""
+        self.config = config if config is not None else Config.load()
+        self.timeout = timeout if timeout is not None else self.config.timeout
+        self._local = threading.local()
+        self._limiters: Dict[str, RateLimiter] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def session(self) -> requests.Session:
+        """Return one session per thread, so connections are pooled."""
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update(
+                {
+                    "User-Agent": USER_AGENT,
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                }
+            )
+            self._local.session = session
+        return session
+
+    def limiter(self, provider: str) -> RateLimiter:
+        """Return the rate limiter of one provider. Create it on first use."""
+        with self._lock:
+            limiter = self._limiters.get(provider)
+            if limiter is None:
+                rate = self.config.rate_limits.get(provider, 5.0)
+                limiter = RateLimiter(rate)
+                self._limiters[provider] = limiter
+            return limiter
+
+    def get_json(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        referer: Optional[str] = None,
+        timeout: Optional[float] = None,
+        provider: Optional[str] = None,
+    ) -> Any:
+        """Fetch a URL and return the parsed JSON body."""
+        return self.request_json(
+            url, params=params, referer=referer, timeout=timeout, provider=provider
+        ).data
+
+    def request_json(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        referer: Optional[str] = None,
+        timeout: Optional[float] = None,
+        provider: Optional[str] = None,
+    ) -> JsonResponse:
+        """Fetch a URL and return the JSON body with a few extra details.
+
+        It retries on a timeout, on HTTP 429, on HTTP 5xx and when the
+        provider body says the rate is too high.
+        """
+        attempts = max(1, self.config.retries + 1)
+        request_timeout = timeout if timeout is not None else self.timeout
+        headers: Dict[str, str] = {}
+        if referer:
+            headers["Referer"] = referer
+
+        started = time.monotonic()
+        for attempt in range(1, attempts + 1):
+            if provider:
+                self.limiter(provider).acquire()
+
+            try:
+                response = self.session.get(
+                    url, params=params, headers=headers, timeout=request_timeout
+                )
+            except requests.Timeout:
+                if attempt < attempts:
+                    time.sleep(self._backoff(attempt))
+                    continue
+                raise ProviderError(
+                    "the request timed out for {0}".format(safe_url(url)),
+                    ProviderStatus.TIMEOUT,
+                )
+            except requests.RequestException as exc:
+                # Only the class name is used. The text of the error can hold
+                # the full URL, and the URL can hold the key.
+                raise ProviderError(
+                    "the request failed for {0}: {1}".format(safe_url(url), type(exc).__name__)
+                )
+
+            status_code = response.status_code
+
+            if status_code == 429:
+                if attempt < attempts:
+                    time.sleep(self._retry_delay(response, attempt))
+                    continue
+                raise RateLimitError(
+                    "the provider rate limit was hit (HTTP 429) for {0}".format(safe_url(url))
+                )
+
+            if 500 <= status_code < 600:
+                if attempt < attempts:
+                    time.sleep(self._retry_delay(response, attempt))
+                    continue
+                raise ProviderHTTPError(
+                    "the provider server failed (HTTP {0}) for {1}".format(
+                        status_code, safe_url(url)
+                    ),
+                    status_code=status_code,
+                )
+
+            if not response.ok:
+                raise ProviderHTTPError(
+                    "the provider answered with HTTP {0} for {1}".format(
+                        status_code, safe_url(url)
+                    ),
+                    status_code=status_code,
+                )
+
+            try:
+                data = response.json()
+            except ValueError:
+                raise ProviderHTTPError(
+                    "the answer was not JSON for {0}".format(safe_url(url)),
+                    status_code=status_code,
+                )
+
+            if is_rate_limited(data):
+                if attempt < attempts:
+                    time.sleep(self._retry_delay(response, attempt))
+                    continue
+                raise RateLimitError(
+                    "the provider rate limit was hit for {0}".format(safe_url(url))
+                )
+
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return JsonResponse(
+                data=data,
+                status_code=status_code,
+                quota=_quota_from(response),
+                elapsed_ms=elapsed_ms,
+                attempts=attempt,
+            )
+
+        raise ProviderError("the request did not run for {0}".format(safe_url(url)))
+
+    def _backoff(self, attempt: int) -> float:
+        """Return the wait time before the next try. It grows and has jitter."""
+        base = min(BASE_BACKOFF * (2 ** (attempt - 1)), MAX_BACKOFF)
+        return base + random.uniform(0.0, JITTER)
+
+    def _retry_delay(self, response: requests.Response, attempt: int) -> float:
+        """Return the wait time. A Retry-After header wins over the backoff."""
+        header = response.headers.get("Retry-After")
+        if header:
+            try:
+                return max(0.0, min(float(header), MAX_RETRY_DELAY))
+            except ValueError:
+                pass
+        return self._backoff(attempt)
+
+
+def _quota_from(response: requests.Response) -> Dict[str, Any]:
+    """Return the quota headers of the answer, such as current_qps."""
+    quota: Dict[str, Any] = {}
+    for name, value in response.headers.items():
+        lower = name.lower()
+        if lower.startswith("current_") or lower.startswith("limit_"):
+            quota[lower] = value
+        elif lower.startswith("x-ratelimit-"):
+            quota[lower] = value
+    return quota
