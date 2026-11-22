@@ -34,6 +34,13 @@ ENV_VARS = {
     "tencent_sk": "TENCENT_MAP_SK",
 }
 
+# The environment variable that holds the key of every provider.
+PROVIDER_KEY_ENV = {
+    "baidu": "BAIDU_MAP_AK",
+    "amap": "AMAP_API_KEY",
+    "tencent": "TENCENT_MAP_KEY",
+}
+
 
 def _load_toml(path: str) -> Dict[str, Any]:
     """Read a TOML file. Return an empty dict when it cannot be read."""
@@ -43,13 +50,68 @@ def _load_toml(path: str) -> Dict[str, Any]:
         try:
             import tomli as tomllib  # type: ignore[no-redef]
         except ImportError:
-            return {}
+            # Python 3.9 has no TOML reader in the standard library and
+            # the project has no other dependency, so the simple reader
+            # below is used.
+            return _load_simple_toml(path)
 
     try:
         with open(path, "rb") as handle:
             return dict(tomllib.load(handle))
     except (OSError, ValueError):
         return {}
+
+
+def _load_simple_toml(path: str) -> Dict[str, Any]:
+    """Read a TOML file without a TOML library.
+
+    Only the parts that the config file uses are understood: a table name
+    in square brackets and "name = value" lines. The value is a number
+    when it looks like one, a true or a false when it says so, and text
+    otherwise.
+    """
+    data: Dict[str, Any] = {}
+    section: Dict[str, Any] = data
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return {}
+
+    for line in lines:
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        if text.startswith("[") and text.endswith("]"):
+            name = text[1:-1].strip()
+            block = data.get(name)
+            if not isinstance(block, dict):
+                block = {}
+                data[name] = block
+            section = block
+            continue
+        if "=" not in text:
+            continue
+        name, _, value = text.partition("=")
+        section[name.strip()] = _simple_value(value.strip())
+
+    return data
+
+
+def _simple_value(text: str) -> Any:
+    """Return the value of one line of the simple TOML reader."""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        return text[1:-1]
+    if text in ("true", "false"):
+        return text == "true"
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
 
 
 def _as_float(value: Any, fallback: float) -> float:

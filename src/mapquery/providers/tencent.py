@@ -40,6 +40,7 @@ class TencentProvider(Provider):
 
     name = "tencent"
     display_name = "Tencent Maps"
+    key_env_var = "TENCENT_MAP_KEY"
 
     def channels(self) -> List[Channel]:
         """Return the channels this provider can use."""

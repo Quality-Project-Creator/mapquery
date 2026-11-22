@@ -8,6 +8,7 @@ import pytest
 from mapquery.config import Config
 from mapquery.http import (
     HttpClient,
+    is_good_body,
     ProviderHTTPError,
     RateLimiter,
     RateLimitError,
@@ -221,3 +222,42 @@ def test_the_retry_after_header_wins_over_the_backoff(monkeypatch: pytest.Monkey
 
     assert waits == [7.0]
 
+
+
+def test_a_good_body_is_recognised() -> None:
+    """Only a body that holds data is worth keeping."""
+    assert is_good_body({"status": 0}) is True
+    assert is_good_body({"status": "1"}) is True
+    assert is_good_body({"results": []}) is True
+    assert is_good_body({"status": 240}) is False
+    assert is_good_body({"status": "0"}) is False
+    assert is_good_body("not a dict") is True
+
+
+def test_the_cache_gives_the_same_answer_twice(tmp_path) -> None:
+    """A repeated request is answered from the cache."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client([FakeResponse(200, {"status": 0, "data": []})])
+    client.cache = cache
+
+    first = client.get_json("https://example.com/x")
+    second = client.get_json("https://example.com/x")
+
+    assert first == second
+    # The second answer came from the cache, so there was only one call.
+    assert len(client.fake.calls) == 1
+
+
+def test_a_failure_of_the_provider_is_not_cached(tmp_path) -> None:
+    """A body that holds a failure is not kept in the cache."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client([FakeResponse(200, {"status": 240})])
+    client.cache = cache
+
+    client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []

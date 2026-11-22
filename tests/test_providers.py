@@ -15,6 +15,7 @@ from mapquery.http import HttpClient
 from mapquery.models import Channel, ProviderError, ProviderStatus
 from mapquery.providers import available_providers, get_provider
 from mapquery.providers.baidu import BaiduProvider
+from mapquery.providers.direct_keys import BAIDU_FRONTEND_AK
 from mapquery.mercator import mc_to_ll
 
 # The folder with the recorded replies.
@@ -136,9 +137,8 @@ def test_baidu_geocode_uses_the_mercator_value() -> None:
 def test_baidu_reverse_fixture() -> None:
     """The recorded reverse reply gives the position in GCJ-02.
 
-    The recorded request had the two numbers in the wrong order, so the
-    recorded position is out of range. The parser still reads it and
-    converts it.
+    The recorded request used the right order, lat then lng, and the
+    Baidu system. So the reply holds a real address.
     """
     body = load_fixture("baidu_reverse.json")
     provider = make_provider("baidu")
@@ -149,8 +149,8 @@ def test_baidu_reverse_fixture() -> None:
     assert abs(result.lng - expected[0]) < 1e-9
     assert abs(result.lat - expected[1]) < 1e-9
 
-    # The recorded reply has no address, so there is nothing to show.
-    assert result.address == ""
+    # The recorded reply has the address of the place.
+    assert result.address == "北京市东城区东华门街道中华路甲10号"
 
 
 # ----------------------------------------------------------------------
@@ -400,3 +400,166 @@ def test_the_baidu_provider_is_the_one_of_the_registry() -> None:
     assert isinstance(provider, BaiduProvider)
     assert provider.name == "baidu"
     assert provider.display_name == "Baidu Maps"
+
+
+# ----------------------------------------------------------------------
+# The official Baidu API on the direct channel
+# ----------------------------------------------------------------------
+
+
+def test_baidu_official_search_fixture() -> None:
+    """The recorded official search reply gives the gate in GCJ-02."""
+    body = load_fixture("baidu_official_search.json")
+    provider = make_provider("baidu")
+    places = provider.parse_official_search(body)
+
+    assert body["status"] == 0
+    assert body["total"] == 106
+    assert len(places) == 3
+
+    first = places[0]
+    assert first.name == "天安门"
+    assert first.provider == "baidu"
+    assert first.category == "旅游景点;文物古迹"
+    assert first.uid == "65e1ee886c885190f60e77ff"
+
+    # The position of the reply is BD-09 and it is turned into GCJ-02.
+    expected = bd09_to_gcj02(116.403963, 39.915119)
+    assert abs(first.lng - expected[0]) < 1e-9
+    assert abs(first.lat - expected[1]) < 1e-9
+
+    # It is the same place as the one of the Amap answer.
+    assert haversine_m(first.lng, first.lat, TIANANMEN[0], TIANANMEN[1]) < 50.0
+
+
+def test_baidu_official_geocode_fixture() -> None:
+    """The recorded official geocode reply gives the square in GCJ-02."""
+    body = load_fixture("baidu_official_geocode.json")
+    provider = make_provider("baidu")
+    result = provider.parse_official_geocode(body)
+
+    assert body["status"] == 0
+    expected = bd09_to_gcj02(116.4041774131041, 39.9096519665138)
+    assert abs(result.lng - expected[0]) < 1e-9
+    assert abs(result.lat - expected[1]) < 1e-9
+
+    # The reply holds no address text, so there is nothing to show.
+    assert result.address == ""
+    assert result.level == "旅游景点"
+
+
+def test_baidu_official_reverse_fixture() -> None:
+    """The recorded official reverse reply gives the address of the gate."""
+    body = load_fixture("baidu_official_reverse.json")
+    provider = make_provider("baidu")
+    result = provider.parse_official_reverse(body)
+
+    assert body["status"] == 0
+    assert result.address == "北京市东城区东华门街道中华路甲10号"
+    assert result.level == "东城区"
+
+    expected = bd09_to_gcj02(116.40396299999995, 39.9151190770278)
+    assert abs(result.lng - expected[0]) < 1e-9
+    assert abs(result.lat - expected[1]) < 1e-9
+
+
+def test_the_direct_channel_uses_the_official_api() -> None:
+    """The direct channel of Baidu calls the official WebService API.
+
+    The AK of the front-end bundle is used, because the user has no key
+    of their own.
+    """
+    calls = []
+
+    class FakeClient(HttpClient):
+        """A client that records the calls and gives back a fixture."""
+
+        @property
+        def session(self) -> Any:
+            """Return a session that is never used."""
+            return self
+
+        def get_json(self, url: str, params: Any = None, **kwargs: Any) -> Any:
+            """Record the call and give back the recorded search reply."""
+            calls.append((url, params))
+            return load_fixture("baidu_official_search.json")
+
+    config = Config()
+    http = FakeClient(config)
+    provider = get_provider("baidu", config, http, Channel.DIRECT)
+
+    places = provider.search_places("天安门", city="北京", limit=3)
+
+    assert places
+    url, params = calls[0]
+    assert url == "https://api.map.baidu.com/place/v2/search"
+    assert params["ak"] == BAIDU_FRONTEND_AK
+    assert params["region"] == "北京"
+    assert params["page_num"] == "0"
+    assert params["output"] == "json"
+
+
+def test_the_direct_channel_falls_back_to_the_web_route() -> None:
+    """The web route of Baidu is used when the official API fails."""
+    calls = []
+
+    class FakeClient(HttpClient):
+        """A client that fails on the official route."""
+
+        @property
+        def session(self) -> Any:
+            """Return a session that is never used."""
+            return self
+
+        def get_json(self, url: str, params: Any = None, **kwargs: Any) -> Any:
+            """Fail on the official route and answer on the web route."""
+            calls.append(url)
+            if "place/v2" in url:
+                raise ProviderError("Baidu answered: the request failed", ProviderStatus.ERROR)
+            return load_fixture("baidu_search.json")
+
+    config = Config()
+    http = FakeClient(config)
+    provider = get_provider("baidu", config, http, Channel.DIRECT)
+
+    places = provider.search_places("天安门", city="北京", limit=3)
+
+    assert places
+    assert calls[0] == "https://api.map.baidu.com/place/v2/search"
+    assert calls[1] == "https://api.map.baidu.com/"
+
+
+def test_the_route_of_the_direct_channel_is_not_supported() -> None:
+    """The routing service is switched off on the shared AK."""
+    provider = make_provider("baidu")
+    assert provider.supports("route") is False
+
+
+def test_the_place_detail_uses_the_front_end_ak() -> None:
+    """The detail route of the direct channel uses the AK of the bundle."""
+    calls = []
+
+    class FakeClient(HttpClient):
+        """A client that records the calls and gives back a small reply."""
+
+        @property
+        def session(self) -> Any:
+            """Return a session that is never used."""
+            return self
+
+        def get_json(self, url: str, params: Any = None, **kwargs: Any) -> Any:
+            """Record the call and give back a small detail reply."""
+            calls.append((url, params))
+            return {"status": 0, "result": {"uid": "65e1ee886c885190f60e77ff"}}
+
+    config = Config()
+    http = FakeClient(config)
+    provider = get_provider("baidu", config, http, Channel.DIRECT)
+
+    detail = provider.place_detail("65e1ee886c885190f60e77ff")
+
+    assert detail["uid"] == "65e1ee886c885190f60e77ff"
+    url, params = calls[0]
+    assert url == "https://api.map.baidu.com/place/v2/detail"
+    assert params["ak"] == BAIDU_FRONTEND_AK
+    assert params["uid"] == "65e1ee886c885190f60e77ff"

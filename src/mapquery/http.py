@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
+from .cache import Cache, cache_key
 from .config import Config
 from .models import ProviderError, ProviderStatus
 
@@ -66,6 +67,28 @@ def is_rate_limited(body: Any) -> bool:
         return True
 
     return False
+
+
+def is_good_body(body: Any) -> bool:
+    """Return True when the body holds data and not a failure of the provider.
+
+    Amap uses status "1" for a good answer. Baidu and Tencent use status 0.
+    Any other number is a failure of the provider, so such a body is not
+    worth keeping in the cache.
+    """
+    if not isinstance(body, dict):
+        return True
+
+    status = body.get("status")
+    if status is None:
+        return True
+
+    if isinstance(status, bool):
+        return False
+    if isinstance(status, int):
+        return status == 0
+
+    return str(status) == "1"
 
 
 def safe_url(url: str) -> str:
@@ -138,10 +161,20 @@ class ProviderHTTPError(ProviderError):
 class HttpClient:
     """A small HTTP client with retries and rate limits."""
 
-    def __init__(self, config: Optional[Config] = None, timeout: Optional[float] = None) -> None:
-        """Use the given config, or load one from the environment."""
+    def __init__(
+        self,
+        config: Optional[Config] = None,
+        timeout: Optional[float] = None,
+        cache: Optional[Cache] = None,
+    ) -> None:
+        """Use the given config, or load one from the environment.
+
+        The cache is optional. When there is one, every answer is stored
+        in it and a repeated request is answered from the disk.
+        """
         self.config = config if config is not None else Config.load()
         self.timeout = timeout if timeout is not None else self.config.timeout
+        self.cache = cache
         self._local = threading.local()
         self._limiters: Dict[str, RateLimiter] = {}
         self._lock = threading.Lock()
@@ -218,6 +251,16 @@ class HttpClient:
 
         started = time.monotonic()
         for attempt in range(1, attempts + 1):
+            cached = self._from_cache(url, params, provider)
+            if cached is not None:
+                return JsonResponse(
+                    data=cached,
+                    status_code=200,
+                    quota={},
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                    attempts=attempt,
+                )
+
             if provider:
                 self.limiter(provider).acquire()
 
@@ -286,6 +329,7 @@ class HttpClient:
                 )
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
+            self._to_cache(url, params, provider, data)
             return JsonResponse(
                 data=data,
                 status_code=status_code,
@@ -295,6 +339,37 @@ class HttpClient:
             )
 
         raise ProviderError("the request did not run for {0}".format(safe_url(url)))
+
+    def _from_cache(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]],
+        provider: Optional[str],
+    ) -> Optional[Any]:
+        """Return the cached answer of a request. Return None when there is none."""
+        if self.cache is None or not self.cache.enabled:
+            return None
+        key = cache_key(provider or "", "http", url, dict(params or {}))
+        return self.cache.get(key)
+
+    def _to_cache(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]],
+        provider: Optional[str],
+        data: Any,
+    ) -> None:
+        """Store the answer of a request in the cache.
+
+        A body that holds a failure of the provider is not stored, so a
+        bad minute does not poison the cache.
+        """
+        if self.cache is None or not self.cache.enabled:
+            return
+        if not is_good_body(data):
+            return
+        key = cache_key(provider or "", "http", url, dict(params or {}))
+        self.cache.set(key, data)
 
     def _backoff(self, attempt: int) -> float:
         """Return the wait time before the next try. It grows and has jitter."""

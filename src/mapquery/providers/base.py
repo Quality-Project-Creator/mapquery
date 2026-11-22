@@ -42,6 +42,14 @@ class Provider:
     # The name to show to the user, such as "Baidu Maps".
     display_name: str = ""
 
+    # The environment variable that holds the key of this provider.
+    key_env_var: str = ""
+
+    # The features that need the key of the user on the direct channel.
+    # A feature in this list is reported as not_configured when the user
+    # did not set a key.
+    key_features: frozenset = frozenset()
+
     def __init__(
         self,
         config: Config,
@@ -94,6 +102,30 @@ class Provider:
             ),
             ProviderStatus.NOT_SUPPORTED,
         )
+
+    def status_for_feature(self, feature: str) -> ProviderStatus:
+        """Return the status for a feature the active channel cannot do.
+
+        A feature that needs the key of the user is reported as
+        not_configured, so the user knows that one key would fix it.
+        Everything else is reported as not_supported.
+        """
+        if feature in self.key_features and not self.has_own_key():
+            return ProviderStatus.NOT_CONFIGURED
+        return ProviderStatus.NOT_SUPPORTED
+
+    def missing_feature_error(self, feature: str) -> ProviderError:
+        """Return the error for a feature the active channel cannot do."""
+        status = self.status_for_feature(feature)
+        if status == ProviderStatus.NOT_CONFIGURED:
+            message = "{0} needs the key {1} for {2}".format(
+                self.display_name, self.key_env_var, feature
+            )
+        else:
+            message = "{0} cannot do {1} on the {2} channel".format(
+                self.display_name, feature, self.active_channel()
+            )
+        return ProviderError(message, status)
 
     def search_places(
         self,

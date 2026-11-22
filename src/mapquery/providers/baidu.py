@@ -2,10 +2,15 @@
 
 Two channels:
 
-- direct: the front-end route of map.baidu.com. It needs no key.
+- direct: the official WebService API, called with the AK that Baidu ships
+  in its own page bundle. It needs no key of the user. The web route of
+  map.baidu.com is the fallback when the official API fails.
 - official: the documented WebService API. It uses the key in BAIDU_MAP_AK.
 
-Baidu works in BD-09. The web API does not return a plain latitude and
+The direct channel cannot do a nearby search and it cannot do a route,
+because the routing service is switched off on the shared AK.
+
+Baidu works in BD-09. The web route does not return a plain latitude and
 longitude for a POI. It returns BD09MC, Baidu Mercator metres, so the
 Mercator conversion is done here.
 
@@ -19,20 +24,25 @@ from ..http import is_rate_limited
 from ..mercator import mc_to_ll
 from ..models import Channel, Coord, GeoResult, Place, ProviderError, ProviderStatus, Route
 from .base import ALL_CHINA, Provider
+from .direct_keys import BAIDU_FRONTEND_AK
 
-# The base address of both channels. The direct channel uses the root and
-# the official channel uses a path such as place/v2/search.
+# The base address of both channels. The direct channel uses a path such
+# as place/v2/search and the web route uses the root.
 BASE = "https://api.map.baidu.com/"
 
 # The site the direct channel pretends to come from.
 REFERER = "https://map.baidu.com/"
 
-# The features of the direct channel. The driving route is not one of them,
-# because the qt=nav route answers with result.error = -2.
+# The features of the direct channel. The nearby search needs a route that
+# the web route does not have, and the routing service is switched off on
+# the shared AK.
 DIRECT_FEATURES = frozenset({"search", "geocode", "reverse"})
 
 # The features of the official channel.
 OFFICIAL_FEATURES = frozenset({"search", "geocode", "reverse", "route"})
+
+# The largest page size of the official search API.
+MAX_PAGE_SIZE = 20
 
 
 class BaiduProvider(Provider):
@@ -40,6 +50,7 @@ class BaiduProvider(Provider):
 
     name = "baidu"
     display_name = "Baidu Maps"
+    key_env_var = "BAIDU_MAP_AK"
 
     def channels(self) -> List[Channel]:
         """Return the channels this provider can use."""
@@ -67,13 +78,25 @@ class BaiduProvider(Provider):
         if self.active_channel() == Channel.OFFICIAL:
             return self._search_official(keyword, city, near, radius, limit)
         if near is not None:
-            # The near filter needs the qt=nb route. It answers without a
-            # POI list, so the filter cannot be done on the direct channel.
+            # The nearby search cannot be done on the direct channel. The
+            # web route of Baidu has no route for it. The official channel
+            # can do it, with the key of the user.
             raise self.not_supported("search with a near filter")
         return self._search_direct(keyword, city, limit)
 
     def _search_direct(self, keyword: str, city: Optional[str], limit: int) -> List[Place]:
-        """Search with the front-end route."""
+        """Search with the official API and the AK of the front-end bundle.
+
+        The web route of Baidu is the fallback. It is used when the
+        official API does not answer with data.
+        """
+        try:
+            return self._search_api(keyword, city, None, None, limit, self._ak())
+        except ProviderError:
+            return self._search_web(keyword, city, limit)
+
+    def _search_web(self, keyword: str, city: Optional[str], limit: int) -> List[Place]:
+        """Search with the web route of map.baidu.com."""
         params = {
             "qt": "s",
             "wd": keyword,
@@ -100,15 +123,31 @@ class BaiduProvider(Provider):
         radius: Optional[float],
         limit: int,
     ) -> List[Place]:
-        """Search with the documented WebService API."""
+        """Search with the documented WebService API and the key of the user."""
+        return self._search_api(keyword, city, near, radius, limit, self._ak())
+
+    def _search_api(
+        self,
+        keyword: str,
+        city: Optional[str],
+        near: Optional[Coord],
+        radius: Optional[float],
+        limit: int,
+        ak: str,
+    ) -> List[Place]:
+        """Search with the place/v2/search route of the WebService API.
+
+        The city must be a region name, such as Beijing. When no city is
+        given the whole country is searched. The page number starts at 0.
+        """
         params: Dict[str, Any] = {
             "query": keyword,
             "region": city or ALL_CHINA,
             "scope": "2",
             "output": "json",
-            "page_size": str(max(1, min(int(limit), 20))),
-            "page_num": "1",
-            "ak": self.config.baidu_ak,
+            "page_size": str(max(1, min(int(limit), MAX_PAGE_SIZE))),
+            "page_num": "0",
+            "ak": ak,
         }
         if near is not None:
             bd_lng, bd_lat = gcj02_to_bd09(near[0], near[1])
@@ -117,6 +156,7 @@ class BaiduProvider(Provider):
         body = self.http.get_json(
             BASE + "place/v2/search",
             params=params,
+            referer=REFERER,
             provider=self.name,
         )
         self._check_official(body)
@@ -195,11 +235,17 @@ class BaiduProvider(Provider):
         return None
 
     def parse_official_search(self, body: Any) -> List[Place]:
-        """Turn a place/v2/search reply into a list of places."""
+        """Turn a place/v2/search reply into a list of places.
+
+        The reply holds the POI list under "results" and the number of
+        hits under "total". The position of every POI is BD-09 in lat,lng
+        order.
+        """
         if not isinstance(body, dict):
             return []
-        result = self._dict(body.get("result"))
-        items = result.get("items")
+        items = body.get("results")
+        if not isinstance(items, list):
+            items = self._dict(body.get("result")).get("items")
         if not isinstance(items, list):
             return []
         places: List[Place] = []
@@ -234,11 +280,22 @@ class BaiduProvider(Provider):
     def geocode(self, address: str, city: Optional[str] = None) -> GeoResult:
         """Turn an address into coordinates in GCJ-02."""
         if self.active_channel() == Channel.OFFICIAL:
-            return self._geocode_official(address, city)
+            return self._geocode_api(address, city, self._ak())
         return self._geocode_direct(address, city)
 
     def _geocode_direct(self, address: str, city: Optional[str]) -> GeoResult:
-        """Geocode with the front-end route."""
+        """Geocode with the official API and the AK of the front-end bundle.
+
+        The web route of Baidu is the fallback. It is used when the
+        official API does not answer with data.
+        """
+        try:
+            return self._geocode_api(address, city, self._ak())
+        except ProviderError:
+            return self._geocode_web(address, city)
+
+    def _geocode_web(self, address: str, city: Optional[str]) -> GeoResult:
+        """Geocode with the web route of map.baidu.com."""
         params = {
             "qt": "gc",
             "wd": address,
@@ -255,17 +312,18 @@ class BaiduProvider(Provider):
         )
         return self.parse_geocode(body)
 
-    def _geocode_official(self, address: str, city: Optional[str]) -> GeoResult:
-        """Geocode with the documented WebService API."""
+    def _geocode_api(self, address: str, city: Optional[str], ak: str) -> GeoResult:
+        """Geocode with the geocoding/v3 route of the WebService API."""
         params = {
             "address": address,
             "city": city or ALL_CHINA,
             "output": "json",
-            "ak": self.config.baidu_ak,
+            "ak": ak,
         }
         body = self.http.get_json(
             BASE + "geocoding/v3/",
             params=params,
+            referer=REFERER,
             provider=self.name,
         )
         self._check_official(body)
@@ -333,11 +391,22 @@ class BaiduProvider(Provider):
     def reverse_geocode(self, lng: float, lat: float) -> GeoResult:
         """Turn GCJ-02 coordinates into an address."""
         if self.active_channel() == Channel.OFFICIAL:
-            return self._reverse_official(lng, lat)
+            return self._reverse_api(lng, lat, self._ak())
         return self._reverse_direct(lng, lat)
 
     def _reverse_direct(self, lng: float, lat: float) -> GeoResult:
-        """Reverse geocode with the front-end route.
+        """Reverse geocode with the official API and the front-end AK.
+
+        The web route of Baidu is the fallback. It is used when the
+        official API does not answer with data.
+        """
+        try:
+            return self._reverse_api(lng, lat, self._ak())
+        except ProviderError:
+            return self._reverse_web(lng, lat)
+
+    def _reverse_web(self, lng: float, lat: float) -> GeoResult:
+        """Reverse geocode with the web route of map.baidu.com.
 
         The location of this route is in BD-09 and the order is lat,lng.
         """
@@ -358,21 +427,25 @@ class BaiduProvider(Provider):
         )
         return self.parse_reverse(body)
 
-    def _reverse_official(self, lng: float, lat: float) -> GeoResult:
-        """Reverse geocode with the documented WebService API."""
+    def _reverse_api(self, lng: float, lat: float, ak: str) -> GeoResult:
+        """Reverse geocode with the reverse_geocoding/v3 route.
+
+        The location of this route is in BD-09 and the order is lat,lng.
+        """
         bd_lng, bd_lat = gcj02_to_bd09(lng, lat)
         params = {
             "location": "{0},{1}".format(bd_lat, bd_lng),
             "output": "json",
-            "ak": self.config.baidu_ak,
+            "ak": ak,
         }
         body = self.http.get_json(
             BASE + "reverse_geocoding/v3/",
             params=params,
+            referer=REFERER,
             provider=self.name,
         )
         self._check_official(body)
-        return self.parse_official_geocode(body)
+        return self.parse_official_reverse(body)
 
     def parse_reverse(self, body: Any) -> GeoResult:
         """Turn a qt=rgc reply into a geo result."""
@@ -411,6 +484,65 @@ class BaiduProvider(Provider):
             raw=body,
         )
 
+    def parse_official_reverse(self, body: Any) -> GeoResult:
+        """Turn a reverse_geocoding/v3 reply into a geo result."""
+        if not isinstance(body, dict):
+            raise ProviderError("Baidu sent no data", ProviderStatus.ERROR)
+        result = self._dict(body.get("result"))
+        location = self._dict(result.get("location"))
+        if location.get("lng") is None or location.get("lat") is None:
+            raise ProviderError(
+                "Baidu found no address for the point", ProviderStatus.ERROR
+            )
+        lng, lat = bd09_to_gcj02(
+            self._as_float(location.get("lng")), self._as_float(location.get("lat"))
+        )
+
+        component = self._dict(result.get("addressComponent"))
+        address = self._text(result.get("formatted_address"))
+        if not address:
+            parts = [
+                self._text(component.get("province")),
+                self._text(component.get("city")),
+                self._text(component.get("district")),
+                self._text(component.get("street")),
+            ]
+            address = "".join([part for part in parts if part])
+
+        return GeoResult(
+            provider=self.name,
+            address=address,
+            lng=lng,
+            lat=lat,
+            level=self._text(component.get("district")) or None,
+            raw=body,
+        )
+
+    # ------------------------------------------------------------------
+    # Place detail
+    # ------------------------------------------------------------------
+
+    def place_detail(self, uid: str) -> Dict[str, Any]:
+        """Return the full detail of one place, found by its uid.
+
+        Both channels use the place/v2/detail route. The direct channel
+        uses the AK of the front-end bundle.
+        """
+        params = {
+            "uid": uid,
+            "scope": "2",
+            "output": "json",
+            "ak": self._ak(),
+        }
+        body = self.http.get_json(
+            BASE + "place/v2/detail",
+            params=params,
+            referer=REFERER,
+            provider=self.name,
+        )
+        self._check_official(body)
+        return self._dict(body.get("result"))
+
     # ------------------------------------------------------------------
     # Route
     # ------------------------------------------------------------------
@@ -441,7 +573,7 @@ class BaiduProvider(Provider):
             "origin": "{0},{1}".format(bd_origin[1], bd_origin[0]),
             "destination": "{0},{1}".format(bd_destination[1], bd_destination[0]),
             "output": "json",
-            "ak": self.config.baidu_ak,
+            "ak": self._ak(),
         }
         body = self.http.get_json(
             BASE + "direction/v2/driving",
@@ -507,6 +639,16 @@ class BaiduProvider(Provider):
     # ------------------------------------------------------------------
     # Small helpers
     # ------------------------------------------------------------------
+
+    def _ak(self) -> str:
+        """Return the AK to use.
+
+        The official channel uses the key of the user. The direct channel
+        uses the AK that Baidu ships in its own page bundle.
+        """
+        if self.active_channel() == Channel.OFFICIAL:
+            return self.config.baidu_ak
+        return BAIDU_FRONTEND_AK
 
     def _check_official(self, body: Any) -> None:
         """Raise an error when the official API did not answer with data."""

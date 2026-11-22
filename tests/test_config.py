@@ -116,3 +116,33 @@ def test_masked_keys_never_hold_a_full_key() -> None:
 
     assert masked["baidu_ak"] == "...alue"
     assert "baidu-ak-value" not in masked.values()
+
+
+def test_the_simple_reader_reads_the_config_file(tmp_path) -> None:
+    """The config file can be read without a TOML library.
+
+    Python 3.9 has no TOML reader in the standard library and the
+    project has no other dependency, so the simple reader is used there.
+    """
+    from mapquery.config import _load_simple_toml
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '# a comment\n'
+        'timeout = 12\n'
+        'jobs = 4\n'
+        '\n'
+        '[baidu]\n'
+        'ak = "file-ak"\n'
+        '\n'
+        '[rate_limits]\n'
+        'amap = 2.5\n',
+        encoding="utf-8",
+    )
+
+    data = _load_simple_toml(str(path))
+
+    assert data["timeout"] == 12
+    assert data["jobs"] == 4
+    assert data["baidu"]["ak"] == "file-ak"
+    assert data["rate_limits"]["amap"] == 2.5

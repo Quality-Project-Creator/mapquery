@@ -48,6 +48,11 @@ class AmapProvider(Provider):
 
     name = "amap"
     display_name = "Amap (Gaode)"
+    key_env_var = "AMAP_API_KEY"
+
+    # The features that the direct channel cannot do. They all work on
+    # the official channel, so they need the key of the user.
+    key_features = frozenset({"search", "reverse", "district", "weather"})
 
     def channels(self) -> List[Channel]:
         """Return the channels this provider can use."""
