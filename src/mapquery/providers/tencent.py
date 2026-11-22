@@ -221,7 +221,7 @@ class TencentProvider(Provider):
     ) -> Route:
         """Find a route between two GCJ-02 points."""
         if mode not in self.modes_for(self.active_channel()):
-            raise self.not_supported("route by " + mode)
+            raise self.mode_error(mode)
         params = {
             "from": "{0},{1}".format(origin[1], origin[0]),
             "to": "{0},{1}".format(destination[1], destination[0]),

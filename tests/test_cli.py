@@ -974,3 +974,21 @@ def test_the_matrix_takes_every_place_from_a_provider_that_answered(
     # Both places have a distance, not a dash.
     for row in rows:
         assert row["116.39667,39.90864"] > 0.0
+
+
+def test_a_config_path_that_is_a_directory_gives_a_clean_message(tmp_path, capsys) -> None:
+    """A hostile config path must not print a Python traceback."""
+    from mapquery.cli import main
+
+    folder = tmp_path / "not-a-file"
+    folder.mkdir()
+    monkey = os.environ
+    monkey["MAPQUERY_CONFIG"] = str(folder)
+
+    code = main(["config", "set", "amap", "key", "abc"])
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert "Traceback" not in captured.err
+    assert "cannot be written" in captured.err
+    monkey["MAPQUERY_CONFIG"] = ""

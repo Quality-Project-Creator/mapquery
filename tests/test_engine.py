@@ -134,3 +134,22 @@ def test_a_result_of_the_task_keeps_the_direct_channel() -> None:
     results = run_many({"amap": task}, jobs=1, channels={"amap": Channel.DIRECT})
 
     assert results["amap"].channel == Channel.DIRECT
+
+
+def test_a_provider_that_made_no_request_reports_zero_attempts() -> None:
+    """A result that holds a failure, not an answer, made no request."""
+    from mapquery.engine import run_many
+    from mapquery.models import Channel, ProviderResult, ProviderStatus
+
+    def task() -> ProviderResult:
+        return ProviderResult(
+            provider="amap",
+            status=ProviderStatus.NOT_CONFIGURED,
+            data=None,
+            error="needs a key",
+        )
+
+    results = run_many({"amap": task}, jobs=2, channels={"amap": Channel.DIRECT})
+
+    assert results["amap"].attempts == 0
+    assert results["amap"].status == ProviderStatus.NOT_CONFIGURED

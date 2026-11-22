@@ -44,7 +44,7 @@ place.
 
 ### The better route: the official API with the front-end AK
 
-Baidu's own page bundle (`init-pkg_*.js`) carries an AK. One of them, `8z3RxyDq3sseF20zMZcBxkzhfTdAeSq7`,
+Baidu's own page bundle (`init-pkg_*.js`) carries an AK. One of them, `8z3Rxy...` (the full value is in `src/mapquery/providers/direct_keys.py`),
 is accepted by the documented WebService API:
 
 | Endpoint | Result with the front-end AK |

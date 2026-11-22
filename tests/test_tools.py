@@ -85,3 +85,31 @@ def test_no_fixture_holds_a_full_key() -> None:
         assert AMAP_FRONTEND_KEY not in text, name
         assert BAIDU_FRONTEND_AK not in text, name
         assert TENCENT_FRONTEND_KEY not in text, name
+
+
+def test_no_document_holds_a_full_key_outside_the_two_allowed_places() -> None:
+    """Only the two source files may hold a full front-end key."""
+    from mapquery.providers.direct_keys import (
+        AMAP_FRONTEND_KEY,
+        BAIDU_FRONTEND_AK,
+        TENCENT_FRONTEND_KEY,
+    )
+
+    allowed = ("direct_keys.py", "trace_sources.py")
+    keys = (AMAP_FRONTEND_KEY, BAIDU_FRONTEND_AK, TENCENT_FRONTEND_KEY)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    for folder, _dirs, names in os.walk(root):
+        if ".git" in folder or "__pycache__" in folder:
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            if name in allowed:
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except OSError:
+                continue
+            for key in keys:
+                assert key not in text, path

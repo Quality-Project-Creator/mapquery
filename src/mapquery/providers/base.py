@@ -94,6 +94,13 @@ class Provider:
             return False
         return feature in self.features_for(self.active_channel())
 
+    def modes_for(self, channel: Channel) -> Set[str]:
+        """Return the route modes this provider can do on one channel.
+
+        A provider that does not name its modes does no route at all.
+        """
+        return set()
+
     def not_supported(self, feature: str) -> ProviderError:
         """Return the error for a feature the active channel cannot do."""
         return ProviderError(
@@ -102,6 +109,26 @@ class Provider:
             ),
             ProviderStatus.NOT_SUPPORTED,
         )
+
+    def mode_error(self, mode: str) -> ProviderError:
+        """Return the error for a route mode the active channel cannot do.
+
+        When the other channel can do that mode and the user has no key,
+        the status is not_configured. The user then learns that one key
+        would open that mode, instead of being told the provider cannot
+        do it at all.
+        """
+        for channel in self.channels():
+            if channel == self.active_channel():
+                continue
+            if mode in self.modes_for(channel) and not self.has_own_key():
+                return ProviderError(
+                    "{0} needs the key {1} for a {2} route".format(
+                        self.display_name, self.key_env_var, mode
+                    ),
+                    ProviderStatus.NOT_CONFIGURED,
+                )
+        return self.not_supported("route by " + mode)
 
     def status_for_feature(self, feature: str) -> ProviderStatus:
         """Return the status for a feature the active channel cannot do.

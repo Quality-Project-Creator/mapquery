@@ -818,3 +818,28 @@ def test_the_recorded_bodies_hold_no_full_key() -> None:
 
     assert AMAP_FRONTEND_KEY not in text
     assert "MASKED" in text
+
+
+def test_amap_walking_route_without_a_key_says_that_a_key_would_fix_it() -> None:
+    """The user must learn that one key opens the other route modes."""
+    from mapquery.models import ProviderStatus
+
+    provider = make_provider("amap")
+    provider.config.amap_key = ""
+
+    error = provider.mode_error("walking")
+
+    assert error.status == ProviderStatus.NOT_CONFIGURED
+    assert "AMAP_API_KEY" in error.message
+
+
+def test_a_mode_that_no_channel_can_do_stays_not_supported() -> None:
+    """A mode that no channel offers is not_supported, never not_configured."""
+    from mapquery.models import ProviderStatus
+
+    provider = make_provider("amap")
+    provider.config.amap_key = ""
+
+    error = provider.mode_error("flying")
+
+    assert error.status == ProviderStatus.NOT_SUPPORTED

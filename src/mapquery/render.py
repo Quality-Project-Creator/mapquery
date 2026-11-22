@@ -184,6 +184,9 @@ def render_verbose_details(results: Dict[str, ProviderResult]) -> str:
         )
         if result.cached:
             line += ", from the cache"
+        elif result.attempts == 0:
+            # No request was made, so nothing came from the network.
+            line += ", no request was made"
         else:
             line += ", from the network"
         if result.quota:

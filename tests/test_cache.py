@@ -103,3 +103,20 @@ def test_a_broken_cache_file_is_ignored(tmp_path) -> None:
     (tmp_path / (key + ".json")).write_text("{not json", encoding="utf-8")
 
     assert cache.get(key) is None
+
+
+def test_a_reply_that_echoes_the_request_url_is_scrubbed() -> None:
+    """A reply that echoes the request url must not keep the key in the cache."""
+    from mapquery.cache import _scrub
+
+    body = {
+        "status": "1",
+        "geocodes": [{"location": "116.397,39.909"}],
+        "url_echo": "https://restapi.amap.com/v3/geocode/geo?key=a-made-up-key-value-123456&city=110000",
+    }
+
+    clean = _scrub(body)
+
+    assert "a-made-up-key-value-123456" not in str(clean)
+    assert "city=110000" in clean["url_echo"]
+    assert clean["geocodes"][0]["location"] == "116.397,39.909"

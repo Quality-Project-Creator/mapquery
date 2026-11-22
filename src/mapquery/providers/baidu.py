@@ -566,7 +566,7 @@ class BaiduProvider(Provider):
     ) -> Route:
         """Find a route with the documented WebService API."""
         if mode != "driving":
-            raise self.not_supported("route by " + mode)
+            raise self.mode_error(mode)
         bd_origin = gcj02_to_bd09(origin[0], origin[1])
         bd_destination = gcj02_to_bd09(destination[0], destination[1])
         params = {

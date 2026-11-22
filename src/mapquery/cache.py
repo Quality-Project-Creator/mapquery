@@ -8,6 +8,7 @@ value is written.
 import hashlib
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -39,6 +40,26 @@ SECRET_FIELDS = frozenset(
     }
 )
 
+# The names a secret can have in a query string. A reply that echoes the
+# request url is scrubbed with this list.
+SECRET_QUERY_NAMES = frozenset(
+    {
+        "key",
+        "ak",
+        "sk",
+        "sig",
+        "signature",
+        "secret",
+        "token",
+        "appkey",
+        "appsecret",
+        "password",
+    }
+)
+
+# What replaces a secret that was found in a string.
+MASKED_VALUE = "masked"
+
 
 def cache_key(provider: str, channel: str, method: str, params: Dict[str, Any]) -> str:
     """Return the hash of one request. The same request always gives the same hash."""
@@ -57,7 +78,12 @@ def cache_key(provider: str, channel: str, method: str, params: Dict[str, Any]) 
 
 
 def _scrub(value: Any) -> Any:
-    """Return the value without any secret looking field."""
+    """Return the value without any secret looking field or value.
+
+    A field whose name looks like a secret is dropped. A string that
+    holds a secret in a query string, such as a reply that echoes the
+    request url, has the value replaced.
+    """
     if isinstance(value, dict):
         clean = {}
         for name, item in value.items():
@@ -67,7 +93,18 @@ def _scrub(value: Any) -> Any:
         return clean
     if isinstance(value, (list, tuple)):
         return [_scrub(item) for item in value]
+    if isinstance(value, str):
+        return _scrub_string(value)
     return value
+
+
+def _scrub_string(text: str) -> str:
+    """Return the string without the secret looking parts of it."""
+    if "=" not in text:
+        return text
+    names = "|".join(sorted(SECRET_QUERY_NAMES))
+    pattern = re.compile(r"([?&])(" + names + r")=([^&\s]*)", re.IGNORECASE)
+    return pattern.sub(r"\1\2=" + MASKED_VALUE, text)
 
 
 class Cache:

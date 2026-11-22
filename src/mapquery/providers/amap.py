@@ -256,7 +256,7 @@ class AmapProvider(Provider):
         """Find a route between two GCJ-02 points."""
         channel = self.active_channel()
         if mode not in self.modes_for(channel):
-            raise self.not_supported("route by " + mode)
+            raise self.mode_error(mode)
 
         if channel == Channel.OFFICIAL:
             params = {

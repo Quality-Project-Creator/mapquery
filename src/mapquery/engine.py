@@ -65,7 +65,10 @@ def _run_one(
             value.provider = name
         if not value.elapsed_ms:
             value.elapsed_ms = elapsed_ms
-        if not value.attempts:
+        if not value.attempts and value.status == ProviderStatus.OK:
+            # A result that holds an answer made a request. A result that
+            # holds a failure, such as a provider that cannot do the
+            # feature, made none, so it keeps zero attempts.
             value.attempts = 1
         # The channel map knows which channel the provider really uses, so
         # the result never keeps the default one.

@@ -1577,7 +1577,14 @@ def _cmd_config_set(args: argparse.Namespace) -> int:
         return 2
     section[key] = value
 
-    _write_config_data(path, data)
+    try:
+        _write_config_data(path, data)
+    except OSError as exc:
+        print(
+            "Error: the config file {0} cannot be written. ({1})".format(path, exc),
+            file=sys.stderr,
+        )
+        return 2
 
     print("Wrote {0}.{1} to {2}.".format(provider, key, path))
     return 0
@@ -1600,7 +1607,14 @@ def _cmd_config_init(args: argparse.Namespace) -> int:
         print("{0} already exists. Nothing was changed.".format(path))
         return 0
 
-    _write_config_data(path, dict(CONFIG_SETTINGS))
+    try:
+        _write_config_data(path, dict(CONFIG_SETTINGS))
+    except OSError as exc:
+        print(
+            "Error: the config file {0} cannot be written. ({1})".format(path, exc),
+            file=sys.stderr,
+        )
+        return 2
     print("Created {0}. Put your keys in it, or use the environment.".format(path))
     return 0
 
