@@ -386,6 +386,9 @@ An answer that came from the local cache says so:
 tencent: ok (direct, cached, 3 ms)
 ```
 
+The cache lives in `~/.cache/mapquery`. Put it somewhere else with the
+environment variable `MAPQUERY_CACHE_DIR`, or turn it off with `--no-cache`.
+
 | Format | Flag | Where it goes |
 |---|---|---|
 | Table | `--table` (the default) | The status line and the table go to the standard output. |

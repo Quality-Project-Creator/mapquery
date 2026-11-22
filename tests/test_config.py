@@ -200,3 +200,12 @@ def test_the_connect_timeout_has_the_default(monkeypatch: pytest.MonkeyPatch) ->
     config = Config.load()
 
     assert config.connect_timeout == 3.1
+
+
+def test_the_cache_folder_can_come_from_the_environment(monkeypatch, tmp_path) -> None:
+    """The environment wins over the config file for the cache folder."""
+    monkeypatch.setenv("MAPQUERY_CACHE_DIR", str(tmp_path / "cache"))
+
+    config = Config.load()
+
+    assert config.cache_dir == str(tmp_path / "cache")

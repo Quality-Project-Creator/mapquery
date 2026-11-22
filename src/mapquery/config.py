@@ -15,6 +15,9 @@ from typing import Any, Dict, Optional
 # The name of the environment variable that holds the config file path.
 CONFIG_PATH_ENV = "MAPQUERY_CONFIG"
 
+# The name of the environment variable that holds the cache folder.
+CACHE_DIR_ENV = "MAPQUERY_CACHE_DIR"
+
 # The default config file location.
 DEFAULT_CONFIG_PATH = "~/.config/mapquery/config.toml"
 
@@ -282,7 +285,7 @@ class Config:
         config.retries = _as_int(data.get("retries"), config.retries)
         config.jobs = _as_int(data.get("jobs"), config.jobs)
 
-        cache_dir = data.get("cache_dir")
+        cache_dir = os.environ.get(CACHE_DIR_ENV) or data.get("cache_dir")
         if isinstance(cache_dir, str) and cache_dir:
             config.cache_dir = os.path.expanduser(cache_dir)
         else:
