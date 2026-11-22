@@ -145,13 +145,15 @@ Driving route works and returns distance and duration:
 
 ### Limits found
 
-- `place/*` paths answer **403 Forbidden** through the proxy. POI search is protected harder
-  than the other operations. The official channel is required for POI search.
+- Every POI path answers **403 Forbidden** through the proxy: `place/text`, `place/around`,
+  `place/detail`, `place/suggest`, `assistant/inputtips`. POI search is protected harder than
+  the other operations, so the official channel is required for it.
 - `geocode/regeo` answers with a risk-control body (`rgv587_flag`) that is not map data.
   The official channel is required for reverse geocoding.
 - `restapi.amap.com` rejects the front-end key with `USERKEY_PLAT_NOMATCH`. Adding
   `platform=JS` moves the failure to `INVALID_USER_SCODE`, because the WebService API wants the
   security code as a request parameter and the front-end route only injects it server side.
+- What does work on the direct channel, with no key at all: **geocode** and **driving route**.
 - Fixture files: `amap_geocode.json`, `amap_driving.json`. `amap_search.json` and
   `amap_reverse.json` hold the rejected replies and exist so the failure paths stay tested.
 
