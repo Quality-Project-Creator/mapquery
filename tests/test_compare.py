@@ -151,3 +151,35 @@ def test_the_distance_from_the_centre_is_given() -> None:
     result = compare_places(places, centre=(116.3975, 39.9088))
 
     assert result["places"]["baidu"][0]["distance_m"] < 1.0
+
+
+def test_two_places_of_one_provider_that_are_close_are_the_same_place() -> None:
+    """The 25 metre rule holds for two places of one provider too.
+
+    Two places of one provider that are 25 metres apart are the same
+    place, also when their names are different.
+    """
+    first = make_place("天安门", 116.3975, 39.9088, "baidu")
+    # About two metres north of the first place.
+    second = make_place("天安门东门", 116.39752, 39.90881, "baidu")
+
+    assert is_same_place(first, second) is True
+
+    places: Dict[str, List[Place]] = {"baidu": [first, second]}
+    result = compare_places(places)
+
+    assert len(result["clusters"]) == 1
+    assert len(result["clusters"][0]["members"]) == 2
+
+
+def test_two_places_of_one_provider_that_are_far_are_not_the_same_place() -> None:
+    """The 25 metre rule does not join two places that are far away."""
+    first = make_place("天安门", 116.3975, 39.9088, "baidu")
+    second = make_place("王府井", 116.4010, 39.9088, "baidu")
+
+    assert is_same_place(first, second) is False
+
+    places: Dict[str, List[Place]] = {"baidu": [first, second]}
+    result = compare_places(places)
+
+    assert len(result["clusters"]) == 2

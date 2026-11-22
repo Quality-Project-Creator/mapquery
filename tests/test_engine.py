@@ -3,7 +3,7 @@
 import time
 
 from mapquery.engine import run_many
-from mapquery.models import ProviderStatus
+from mapquery.models import Channel, ProviderError, ProviderStatus
 
 
 def _slow(value: str, delay: float) -> str:
@@ -67,3 +67,37 @@ def test_every_result_has_a_time_and_a_count() -> None:
 def test_an_empty_task_list_gives_an_empty_result() -> None:
     """Nothing to do means nothing to return."""
     assert run_many({}, jobs=4) == {}
+
+
+def test_a_failure_keeps_the_channel_of_the_provider() -> None:
+    """A provider that fails on its official channel says so."""
+    def broken() -> str:
+        raise ProviderError("the provider rate limit was hit", ProviderStatus.RATE_LIMITED)
+
+    results = run_many(
+        {"baidu": broken},
+        jobs=1,
+        channels={"baidu": Channel.OFFICIAL},
+    )
+
+    assert results["baidu"].status == ProviderStatus.RATE_LIMITED
+    assert results["baidu"].channel == Channel.OFFICIAL
+
+
+def test_an_answer_keeps_the_channel_of_the_provider() -> None:
+    """The channel of the provider is the one that was used."""
+    results = run_many(
+        {"baidu": lambda: "ok"},
+        jobs=1,
+        channels={"baidu": Channel.OFFICIAL},
+    )
+
+    assert results["baidu"].channel == Channel.OFFICIAL
+    assert results["baidu"].status == ProviderStatus.OK
+
+
+def test_the_channel_is_direct_when_it_is_not_given() -> None:
+    """A provider without a channel uses the direct one."""
+    results = run_many({"baidu": lambda: "ok"}, jobs=1)
+
+    assert results["baidu"].channel == Channel.DIRECT

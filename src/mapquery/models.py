@@ -95,6 +95,7 @@ class ProviderResult:
     elapsed_ms: int = 0
     attempts: int = 0
     quota: Optional[Dict[str, Any]] = None
+    cached: bool = False
 
     @property
     def is_ok(self) -> bool:
@@ -105,11 +106,19 @@ class ProviderResult:
 class ProviderError(Exception):
     """An error that a provider raised.
 
-    The status says how the call failed, so the engine can map it.
+    The status says how the call failed, so the engine can map it. The
+    message is always in English. The raw reply of the provider, which can
+    hold a message in another language, is kept in the raw field.
     """
 
-    def __init__(self, message: str, status: ProviderStatus = ProviderStatus.ERROR) -> None:
-        """Store the message and the status."""
+    def __init__(
+        self,
+        message: str,
+        status: ProviderStatus = ProviderStatus.ERROR,
+        raw: Any = None,
+    ) -> None:
+        """Store the message, the status and the raw reply of the provider."""
         super().__init__(message)
         self.message = message
         self.status = status
+        self.raw = raw

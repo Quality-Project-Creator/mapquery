@@ -64,7 +64,12 @@ def mc_to_ll(mx: float, my: float) -> Coord:
 
 
 def ll_to_mc(lng: float, lat: float) -> Coord:
-    """Convert BD-09 (lng, lat) to Baidu Mercator metres."""
+    """Convert BD-09 (lng, lat) to Baidu Mercator metres.
+
+    The forward direction is only used by the tests. The reference tables
+    cover the latitudes below 75 degrees, so the result is only meaningful
+    there.
+    """
     row = next((i for i, band in enumerate(LLBAND) if lat >= band), len(LLBAND) - 1)
     c = LL2MC[row]
     u = abs(lat) / c[9]

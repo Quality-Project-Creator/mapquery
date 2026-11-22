@@ -4,14 +4,17 @@ Every test is offline. The provider layer is patched, so no test touches
 the network.
 """
 
+import csv
+import io
 import json
+import os
 from typing import Any, Dict, List, Optional, Set
 
 import pytest
 
-from mapquery.cli import main
+from mapquery.cli import ROUTE_MODES, main
 from mapquery.coords import haversine_m
-from mapquery.models import Channel, Place, ProviderError, ProviderStatus
+from mapquery.models import Channel, GeoResult, Place, ProviderError, ProviderStatus
 
 
 class FakeProvider:
@@ -83,6 +86,53 @@ class FakeProvider:
     def weather(self, adcode: str) -> Dict[str, Any]:
         """Return the weather of an area code."""
         raise ProviderError("no weather", ProviderStatus.NOT_SUPPORTED)
+
+
+class GeoProvider(FakeProvider):
+    """A provider that can geocode a place or fail with a given status."""
+
+    def __init__(
+        self,
+        name: str,
+        status: Optional[ProviderStatus] = None,
+        point: Any = (116.3975, 39.9088),
+        places: Optional[List[Place]] = None,
+        fail_on: Optional[str] = None,
+    ) -> None:
+        """Store the name, the status of the failure and the point."""
+        super().__init__(name, places=places or [], features={"geocode", "route"})
+        self.status = status
+        self.point = point
+        self.fail_on = fail_on
+
+    def geocode(self, address: str, city: Optional[str] = None) -> GeoResult:
+        """Return a point for an address, or fail with the wanted status."""
+        if self.status is not None and address == self.fail_on:
+            raise ProviderError("the provider rate limit was hit", self.status)
+        if self.status is not None and self.fail_on is None:
+            raise ProviderError("the provider rate limit was hit", self.status)
+        return GeoResult(
+            provider=self.name,
+            address=address,
+            lng=self.point[0],
+            lat=self.point[1],
+        )
+
+
+class FakeHttpClient:
+    """An http client that knows what happened in the last request."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Store the state of the last request of every provider."""
+        self.state = {
+            "attempts": 3,
+            "quota": {"current_qps": "3"},
+            "cached": True,
+        }
+
+    def state_for(self, provider: str) -> Dict[str, Any]:
+        """Return the state of the last request of one provider."""
+        return dict(self.state)
 
 
 @pytest.fixture(autouse=True)
@@ -287,3 +337,551 @@ def test_the_config_show_command_never_shows_a_full_key(
     text = capsys.readouterr().out
     assert "tencent-key-value-9999" not in text
     assert "...9999" in text
+
+
+# ----------------------------------------------------------------------
+# The status of a provider is never changed
+# ----------------------------------------------------------------------
+
+
+def test_route_keeps_the_rate_limit_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A rate limit on one end of the route stays a rate limit."""
+    fake = GeoProvider("tencent", status=ProviderStatus.RATE_LIMITED)
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--providers", "tencent", "route", "天安门", "116.39667,39.90864"])
+
+    assert code == 1
+    text = capsys.readouterr().out
+    assert "tencent: rate_limited" in text
+    assert "error" not in text
+
+
+def test_route_keeps_the_timeout_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A timeout on one end of the route stays a timeout."""
+    fake = GeoProvider("tencent", status=ProviderStatus.TIMEOUT)
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--providers", "tencent", "route", "天安门", "116.39667,39.90864"])
+
+    assert code == 1
+    assert "tencent: timeout" in capsys.readouterr().out
+
+
+def test_route_keeps_the_not_supported_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A provider that cannot geocode stays not supported."""
+    fake = GeoProvider("tencent", status=ProviderStatus.NOT_SUPPORTED)
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--providers", "tencent", "route", "天安门", "116.39667,39.90864"])
+
+    assert code == 1
+    assert "tencent: not_supported" in capsys.readouterr().out
+
+
+def test_the_matrix_uses_a_provider_that_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A rate limited provider does not stop the matrix.
+
+    The place is found with the provider that answered, and the provider
+    that failed keeps its own status in the status line.
+    """
+    providers = {
+        "baidu": GeoProvider("baidu", status=ProviderStatus.RATE_LIMITED),
+        "amap": GeoProvider("amap"),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--verbose",
+            "--json",
+            "--providers",
+            "baidu,amap",
+            "matrix",
+            "--from",
+            "天安门",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "baidu: rate_limited" in captured.err
+    assert "amap: ok" in captured.err
+
+    payload = json.loads(captured.out)
+    row = payload["results"][0]
+    # The cell holds the distance, not an empty answer.
+    assert row["116.39667,39.90864"] > 0.0
+
+
+def test_the_matrix_never_calls_a_failed_provider_ok(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A provider that fails is never reported as an answer with no data."""
+    providers = {
+        "baidu": GeoProvider("baidu", status=ProviderStatus.RATE_LIMITED),
+        "amap": GeoProvider("amap"),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--providers",
+            "baidu,amap",
+            "matrix",
+            "--from",
+            "天安门",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "baidu: rate_limited" in text
+    assert "baidu: ok" not in text
+
+
+def test_the_matrix_says_when_no_provider_answers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The matrix stops with the code 1 when no place could be found."""
+    providers = {
+        "baidu": GeoProvider("baidu", status=ProviderStatus.RATE_LIMITED),
+        "amap": GeoProvider("amap", status=ProviderStatus.ERROR),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--providers",
+            "baidu,amap",
+            "matrix",
+            "--from",
+            "天安门",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "No provider could find" in captured.out
+    assert "baidu: rate_limited" in captured.out
+    assert "amap: error" in captured.out
+
+
+def test_the_matrix_lists_every_provider_that_was_asked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The status line holds every provider with its own status."""
+    providers = {
+        "baidu": GeoProvider("baidu", status=ProviderStatus.RATE_LIMITED),
+        "amap": GeoProvider("amap"),
+        "tencent": GeoProvider("tencent", status=ProviderStatus.TIMEOUT),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--providers",
+            "baidu,amap,tencent",
+            "matrix",
+            "--from",
+            "天安门",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "baidu: rate_limited" in text
+    assert "amap: ok" in text
+    assert "tencent: timeout" in text
+
+
+# ----------------------------------------------------------------------
+# The cycling mode
+# ----------------------------------------------------------------------
+
+
+def test_the_cycling_mode_has_one_name_for_every_provider() -> None:
+    """Every provider calls the cycling mode bicycling."""
+    assert ROUTE_MODES["cycling"]["amap"] == "bicycling"
+    assert ROUTE_MODES["cycling"]["tencent"] == "bicycling"
+    # Baidu has no cycling route at all.
+    assert ROUTE_MODES["cycling"]["baidu"] == "cycling"
+
+
+def test_the_route_command_sends_the_cycling_mode_to_the_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider gets the name that it knows."""
+    seen: List[str] = []
+
+    class RouteProvider(FakeProvider):
+        """A provider that remembers the mode of the route."""
+
+        def route(self, origin: Any, destination: Any, mode: str = "driving") -> Any:
+            """Remember the mode and answer with a route."""
+            seen.append(mode)
+            raise ProviderError("no route", ProviderStatus.NOT_SUPPORTED)
+
+    fake = RouteProvider("tencent", features={"route"})
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    main(["--providers", "tencent", "route", "116.397,39.909", "116.396,39.908", "--mode", "cycling"])
+
+    assert seen == ["bicycling"]
+
+
+# ----------------------------------------------------------------------
+# The empty input
+# ----------------------------------------------------------------------
+
+
+def test_an_empty_keyword_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
+    """An empty keyword stops the command before a live call."""
+    code = main(["search", ""])
+
+    assert code == 2
+    assert "keyword" in capsys.readouterr().err
+
+
+def test_an_empty_address_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
+    """An empty address stops the command before a live call."""
+    code = main(["geocode", ""])
+
+    assert code == 2
+    assert "address" in capsys.readouterr().err
+
+
+def test_an_empty_city_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
+    """An empty city stops the command before a live call."""
+    code = main(["search", "天安门", "--city", ""])
+
+    assert code == 2
+    assert "city" in capsys.readouterr().err
+
+
+def test_an_empty_provider_list_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
+    """An empty list of providers is a mistake of the user."""
+    code = main(["--providers", "", "search", "天安门"])
+
+    assert code == 2
+    assert "providers" in capsys.readouterr().err
+
+
+def test_an_empty_keyword_of_compare_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
+    """The compare command stops on an empty keyword too."""
+    code = main(["compare", ""])
+
+    assert code == 2
+    assert "keyword" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------
+# The output formats
+# ----------------------------------------------------------------------
+
+
+def test_json_and_csv_together_stop_the_command() -> None:
+    """Two formats are a mistake of the user."""
+    with pytest.raises(SystemExit) as info:
+        main(["search", "天安门", "--json", "--csv"])
+
+    assert info.value.code == 2
+
+
+def test_json_before_the_command_and_csv_after_it_stop_the_command(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The formats are checked before any provider is called."""
+    code = main(["--json", "search", "天安门", "--csv"])
+
+    assert code == 2
+    assert "--json" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------
+# The verbose mode and the state of the request
+# ----------------------------------------------------------------------
+
+
+def test_the_verbose_mode_shows_the_details_of_every_provider(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The verbose mode adds a line for every provider."""
+    place = Place(
+        name="天安门", address="Beijing", lng=116.3975, lat=39.9088, provider="baidu"
+    )
+    fake = FakeProvider("baidu", places=[place])
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--verbose", "--providers", "baidu", "search", "天安门"])
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "baidu: channel direct" in text
+    assert "attempt" in text
+    assert "from the network" in text
+
+
+def test_the_attempts_and_the_cache_flag_reach_the_json_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The facts of the request are part of the answer."""
+    place = Place(
+        name="天安门", address="Beijing", lng=116.3975, lat=39.9088, provider="baidu"
+    )
+    fake = FakeProvider("baidu", places=[place])
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider."""
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+    monkeypatch.setattr("mapquery.cli.HttpClient", FakeHttpClient)
+
+    code = main(["--json", "--providers", "baidu", "search", "天安门"])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    answer = payload["providers"]["baidu"]
+    assert answer["attempts"] == 3
+    assert answer["cached"] is True
+    assert answer["quota"]["current_qps"] == "3"
+
+
+# ----------------------------------------------------------------------
+# The compare command
+# ----------------------------------------------------------------------
+
+
+def _compare_providers() -> Dict[str, Any]:
+    """Return the fake providers of the compare command."""
+    def place(name: str, lng: float, lat: float, provider: str) -> Place:
+        """Return one place for the test."""
+        return Place(name=name, address="Beijing", lng=lng, lat=lat, provider=provider)
+
+    return {
+        "baidu": FakeProvider("baidu", places=[place("天安门", 116.3975, 39.9088, "baidu")]),
+        "amap": FakeProvider("amap", places=[place("天安门", 116.3977, 39.9090, "amap")]),
+    }
+
+
+def test_the_compare_csv_holds_the_clusters_and_the_consensus(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The CSV of the compare command is not only the places."""
+    providers = _compare_providers()
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--providers", "baidu,amap", "--csv", "compare", "天安门"])
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "[places]" in text
+    assert "[clusters]" in text
+    assert "[consensus]" in text
+
+    lines = list(csv.reader(io.StringIO(text)))
+    assert lines[0] == [
+        "provider",
+        "name",
+        "address",
+        "lng",
+        "lat",
+        "members",
+        "spread_max_m",
+    ]
+    # The cluster row holds the cluster and not a place.
+    cluster_rows = [line for line in lines if line[1] == "天安门" and line[5] == "2"]
+    assert cluster_rows
+
+
+# ----------------------------------------------------------------------
+# The config file
+# ----------------------------------------------------------------------
+
+
+def test_config_set_escapes_the_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A value with a quote and a backslash is written as valid TOML."""
+    path = tmp_path / "config.toml"
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    code = main(["config", "set", "amap", "key", 'abc"def\\ghi'])
+
+    assert code == 0
+
+    from mapquery.config import Config
+
+    config = Config.load()
+    assert config.amap_key == 'abc"def\\ghi'
+
+
+def test_config_set_keeps_the_keys_that_were_already_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A file that the tool did not write is not destroyed."""
+    path = tmp_path / "config.toml"
+    path.write_text('[baidu]\nak = "keep-me"\n', encoding="utf-8")
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    code = main(["config", "set", "amap", "key", "new-key"])
+
+    assert code == 0
+
+    from mapquery.config import Config
+
+    config = Config.load()
+    assert config.baidu_ak == "keep-me"
+    assert config.amap_key == "new-key"
+
+
+def test_config_set_refuses_to_overwrite_a_broken_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture
+) -> None:
+    """A file that cannot be parsed is never overwritten."""
+    path = tmp_path / "config.toml"
+    path.write_text('[amap]\nkey = "abc"def"\n', encoding="utf-8")
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    code = main(["config", "set", "amap", "key", "new-key"])
+
+    assert code == 2
+    assert "cannot be parsed" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == '[amap]\nkey = "abc"def"\n'
+
+
+def test_the_config_file_is_only_readable_by_the_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The file that holds the keys is not readable by everybody."""
+    path = tmp_path / "config.toml"
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    code = main(["config", "set", "amap", "key", "secret-value"])
+
+    assert code == 0
+    assert oct(os.stat(str(path)).st_mode & 0o777) == "0o600"
+
+
+def test_the_matrix_takes_every_place_from_a_provider_that_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Every place comes from a provider that answered with a point.
+
+    One provider finds the first place and fails on the second one, the
+    other one does the other way round. Both places are used and both
+    providers keep their own status in the status line.
+    """
+    providers = {
+        "baidu": GeoProvider(
+            "baidu",
+            status=ProviderStatus.RATE_LIMITED,
+            fail_on="天安门广场",
+            point=(116.3975, 39.9088),
+        ),
+        "amap": GeoProvider(
+            "amap",
+            status=ProviderStatus.TIMEOUT,
+            fail_on="天安门",
+            point=(116.3978, 39.9033),
+        ),
+    }
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        """Return the fake provider of the name."""
+        return providers[name]
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(
+        [
+            "--providers",
+            "baidu,amap",
+            "--verbose",
+            "--json",
+            "matrix",
+            "--from",
+            "天安门;天安门广场",
+            "--to",
+            "116.39667,39.90864",
+        ]
+    )
+
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "baidu: rate_limited" in captured.err
+    assert "amap: timeout" in captured.err
+
+    payload = json.loads(captured.out)
+    rows = payload["results"]
+    assert len(rows) == 2
+    # Both places have a distance, not a dash.
+    for row in rows:
+        assert row["116.39667,39.90864"] > 0.0

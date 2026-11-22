@@ -146,3 +146,57 @@ def test_the_simple_reader_reads_the_config_file(tmp_path) -> None:
     assert data["jobs"] == 4
     assert data["baidu"]["ak"] == "file-ak"
     assert data["rate_limits"]["amap"] == 2.5
+
+
+def test_a_broken_config_file_is_ignored_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture
+) -> None:
+    """A file that cannot be parsed is named and skipped.
+
+    The tool keeps working, but the user hears about the file, because
+    every key in it is gone.
+    """
+    path = tmp_path / "config.toml"
+    path.write_text('[amap]\nkey = "abc"def"\n', encoding="utf-8")
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    config = Config.load()
+
+    assert config.amap_key == ""
+    error = capsys.readouterr().err
+    assert str(path) in error
+    assert "ignored" in error
+
+
+def test_a_good_config_file_is_not_complained_about(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture
+) -> None:
+    """A file that can be parsed is read without a warning."""
+    path = tmp_path / "config.toml"
+    path.write_text('[amap]\nkey = "good-key"\n', encoding="utf-8")
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    config = Config.load()
+
+    assert config.amap_key == "good-key"
+    assert capsys.readouterr().err == ""
+
+
+def test_the_connect_timeout_is_a_setting(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """The connect timeout can be set in the config file."""
+    path = tmp_path / "config.toml"
+    path.write_text("connect_timeout = 1.5\n", encoding="utf-8")
+    monkeypatch.setenv("MAPQUERY_CONFIG", str(path))
+
+    config = Config.load()
+
+    assert config.connect_timeout == 1.5
+
+
+def test_the_connect_timeout_has_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan asks for a connect timeout of 3.1 seconds."""
+    monkeypatch.setenv("MAPQUERY_CONFIG", os.path.join(os.sep, "no", "such", "file.toml"))
+
+    config = Config.load()
+
+    assert config.connect_timeout == 3.1

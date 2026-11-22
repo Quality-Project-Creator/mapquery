@@ -23,6 +23,10 @@ DIRECT_BASE = "https://www.amap.com/_AMapService/v3/"
 # The base address of the official channel.
 OFFICIAL_BASE = "https://restapi.amap.com/v3/"
 
+# The base address of the official v4 route. The cycling route of Amap is
+# only there, the v3 route does not know it.
+OFFICIAL_V4_BASE = "https://restapi.amap.com/v4/"
+
 # The site the direct channel pretends to come from.
 REFERER = "https://www.amap.com/"
 
@@ -39,8 +43,9 @@ OFFICIAL_FEATURES = frozenset(
 # The route modes of the direct channel. Only driving was traced.
 DIRECT_MODES = frozenset({"driving"})
 
-# The route modes of the official channel.
-OFFICIAL_MODES = frozenset({"driving", "walking", "cycling", "transit"})
+# The route modes of the official channel. The name of the cycling mode is
+# the one of the provider, "bicycling".
+OFFICIAL_MODES = frozenset({"driving", "walking", "bicycling", "transit"})
 
 
 class AmapProvider(Provider):
@@ -261,7 +266,7 @@ class AmapProvider(Provider):
                 "output": "json",
             }
             body = self.http.get_json(
-                OFFICIAL_BASE + self._official_route_path(mode),
+                self._official_route_url(mode),
                 params=params,
                 provider=self.name,
             )
@@ -391,10 +396,21 @@ class AmapProvider(Provider):
         paths = {
             "driving": "direction/driving",
             "walking": "direction/walking",
-            "cycling": "direction/bicycling",
+            "bicycling": "direction/bicycling",
             "transit": "direction/transit/integrated",
         }
         return paths.get(mode, "direction/driving")
+
+    @classmethod
+    def _official_route_url(cls, mode: str) -> str:
+        """Return the address of one route mode of the official channel.
+
+        The cycling route of Amap is on the v4 route only. The v3 route
+        does not know it.
+        """
+        if mode == "bicycling":
+            return OFFICIAL_V4_BASE + cls._official_route_path(mode)
+        return OFFICIAL_BASE + cls._official_route_path(mode)
 
     def _check_status(self, body: Any) -> None:
         """Raise an error when Amap did not answer with data.
@@ -411,11 +427,11 @@ class AmapProvider(Provider):
             raise ProviderError("Amap sent no data", ProviderStatus.ERROR)
         status = self._text(body.get("status"))
         if status and status != "1":
-            message = self._text(body.get("info")) or "the request failed"
-            code = self._text(body.get("infocode"))
-            if code:
-                message = "{0} ({1})".format(message, code)
-            raise ProviderError("Amap answered: " + message, ProviderStatus.ERROR)
+            # The message of the provider can be in Chinese. The interface
+            # is English only, so the message stays in the raw reply.
+            raise ProviderError(
+                "Amap answered with an error", ProviderStatus.ERROR, raw=body
+            )
 
     def _split_location(self, value: Any) -> Optional[Coord]:
         """Return a "lng,lat" string as a pair of floats.

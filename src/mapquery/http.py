@@ -75,9 +75,16 @@ def is_good_body(body: Any) -> bool:
     Amap uses status "1" for a good answer. Baidu and Tencent use status 0.
     Any other number is a failure of the provider, so such a body is not
     worth keeping in the cache.
+
+    The web route of Baidu has no top level status. Its failure marker is
+    result.error, so a body with a non zero error inside result is a
+    failure too.
     """
     if not isinstance(body, dict):
         return True
+
+    if _result_error_is_failure(body):
+        return False
 
     status = body.get("status")
     if status is None:
@@ -89,6 +96,31 @@ def is_good_body(body: Any) -> bool:
         return status == 0
 
     return str(status) == "1"
+
+
+def _result_error_is_failure(body: Dict[str, Any]) -> bool:
+    """Return True when the result of the body holds a failure.
+
+    The web route of Baidu answers with result.error, for example -1, when
+    the request failed. A zero error means that the request was fine.
+    """
+    result = body.get("result")
+    if not isinstance(result, dict):
+        return False
+    if "error" not in result:
+        return False
+
+    error = result["error"]
+    if error is None:
+        return False
+    if isinstance(error, bool):
+        return error
+    if isinstance(error, (int, float)):
+        return error != 0
+    try:
+        return int(str(error).strip()) != 0
+    except (TypeError, ValueError):
+        return True
 
 
 def safe_url(url: str) -> str:
@@ -139,6 +171,7 @@ class JsonResponse:
     quota: Dict[str, Any] = field(default_factory=dict)
     elapsed_ms: int = 0
     attempts: int = 0
+    cached: bool = False
 
 
 class RateLimitError(ProviderError):
@@ -174,10 +207,13 @@ class HttpClient:
         """
         self.config = config if config is not None else Config.load()
         self.timeout = timeout if timeout is not None else self.config.timeout
+        self.connect_timeout = self.config.connect_timeout
         self.cache = cache
         self._local = threading.local()
         self._limiters: Dict[str, RateLimiter] = {}
         self._lock = threading.Lock()
+        self._state: Dict[str, Dict[str, Any]] = {}
+        self._state_lock = threading.Lock()
 
     @property
     def session(self) -> requests.Session:
@@ -204,6 +240,33 @@ class HttpClient:
                 limiter = RateLimiter(rate)
                 self._limiters[provider] = limiter
             return limiter
+
+    def _remember(
+        self,
+        provider: Optional[str],
+        attempts: int,
+        quota: Dict[str, Any],
+        cached: bool,
+    ) -> None:
+        """Keep what happened in the last request of one provider.
+
+        The number of attempts, the quota headers of the answer and the
+        flag that says that the answer came from the cache are kept here,
+        so the result of the provider can carry them.
+        """
+        if not provider:
+            return
+        with self._state_lock:
+            self._state[provider] = {
+                "attempts": int(attempts),
+                "quota": dict(quota or {}),
+                "cached": bool(cached),
+            }
+
+    def state_for(self, provider: str) -> Dict[str, Any]:
+        """Return what happened in the last request of one provider."""
+        with self._state_lock:
+            return dict(self._state.get(provider, {}))
 
     def get_json(
         self,
@@ -235,14 +298,17 @@ class HttpClient:
     ) -> JsonResponse:
         """Fetch a URL and return the JSON body with a few extra details.
 
-        It retries on a timeout, on HTTP 429, on HTTP 5xx and when the
-        provider body says the rate is too high.
+        It retries on a timeout, on a lost connection, on HTTP 429, on HTTP
+        5xx and when the provider body says the rate is too high.
 
         The extra headers are sent with the request. They are used for the
         headers a provider asks for, such as the Origin header of Amap.
         """
         attempts = max(1, self.config.retries + 1)
-        request_timeout = timeout if timeout is not None else self.timeout
+        read_timeout = timeout if timeout is not None else self.timeout
+        # The plan asks for a short connect timeout and a longer read
+        # timeout, so the two are given to requests as a pair.
+        request_timeout = (self.connect_timeout, read_timeout)
         request_headers: Dict[str, str] = {}
         if referer:
             request_headers["Referer"] = referer
@@ -250,93 +316,113 @@ class HttpClient:
             request_headers.update(headers)
 
         started = time.monotonic()
-        for attempt in range(1, attempts + 1):
-            cached = self._from_cache(url, params, provider)
-            if cached is not None:
+        attempt = 0
+        quota: Dict[str, Any] = {}
+        cached = False
+        try:
+            for attempt in range(1, attempts + 1):
+                cached_body = self._from_cache(url, params, provider)
+                if cached_body is not None:
+                    cached = True
+                    return JsonResponse(
+                        data=cached_body,
+                        status_code=200,
+                        quota={},
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                        attempts=attempt,
+                        cached=True,
+                    )
+
+                if provider:
+                    self.limiter(provider).acquire()
+
+                try:
+                    response = self.session.get(
+                        url, params=params, headers=request_headers, timeout=request_timeout
+                    )
+                except requests.Timeout:
+                    if attempt < attempts:
+                        time.sleep(self._backoff(attempt))
+                        continue
+                    raise ProviderError(
+                        "the request timed out for {0}".format(safe_url(url)),
+                        ProviderStatus.TIMEOUT,
+                    )
+                except requests.ConnectionError:
+                    # The connection can break for a moment. It is tried
+                    # again, the same way a timeout is.
+                    if attempt < attempts:
+                        time.sleep(self._backoff(attempt))
+                        continue
+                    raise ProviderError(
+                        "the connection failed for {0}".format(safe_url(url)),
+                        ProviderStatus.ERROR,
+                    )
+                except requests.RequestException as exc:
+                    # Only the class name is used. The text of the error can hold
+                    # the full URL, and the URL can hold the key.
+                    raise ProviderError(
+                        "the request failed for {0}: {1}".format(safe_url(url), type(exc).__name__)
+                    )
+
+                status_code = response.status_code
+
+                if status_code == 429:
+                    if attempt < attempts:
+                        time.sleep(self._retry_delay(response, attempt))
+                        continue
+                    raise RateLimitError(
+                        "the provider rate limit was hit (HTTP 429) for {0}".format(safe_url(url))
+                    )
+
+                if 500 <= status_code < 600:
+                    if attempt < attempts:
+                        time.sleep(self._retry_delay(response, attempt))
+                        continue
+                    raise ProviderHTTPError(
+                        "the provider server failed (HTTP {0}) for {1}".format(
+                            status_code, safe_url(url)
+                        ),
+                        status_code=status_code,
+                    )
+
+                if not response.ok:
+                    raise ProviderHTTPError(
+                        "the provider answered with HTTP {0} for {1}".format(
+                            status_code, safe_url(url)
+                        ),
+                        status_code=status_code,
+                    )
+
+                try:
+                    data = response.json()
+                except ValueError:
+                    raise ProviderHTTPError(
+                        "the answer was not JSON for {0}".format(safe_url(url)),
+                        status_code=status_code,
+                    )
+
+                if is_rate_limited(data):
+                    if attempt < attempts:
+                        time.sleep(self._retry_delay(response, attempt))
+                        continue
+                    raise RateLimitError(
+                        "the provider rate limit was hit for {0}".format(safe_url(url))
+                    )
+
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                quota = _quota_from(response)
+                self._to_cache(url, params, provider, data)
                 return JsonResponse(
-                    data=cached,
-                    status_code=200,
-                    quota={},
-                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                    data=data,
+                    status_code=status_code,
+                    quota=quota,
+                    elapsed_ms=elapsed_ms,
                     attempts=attempt,
+                    cached=False,
                 )
-
-            if provider:
-                self.limiter(provider).acquire()
-
-            try:
-                response = self.session.get(
-                    url, params=params, headers=request_headers, timeout=request_timeout
-                )
-            except requests.Timeout:
-                if attempt < attempts:
-                    time.sleep(self._backoff(attempt))
-                    continue
-                raise ProviderError(
-                    "the request timed out for {0}".format(safe_url(url)),
-                    ProviderStatus.TIMEOUT,
-                )
-            except requests.RequestException as exc:
-                # Only the class name is used. The text of the error can hold
-                # the full URL, and the URL can hold the key.
-                raise ProviderError(
-                    "the request failed for {0}: {1}".format(safe_url(url), type(exc).__name__)
-                )
-
-            status_code = response.status_code
-
-            if status_code == 429:
-                if attempt < attempts:
-                    time.sleep(self._retry_delay(response, attempt))
-                    continue
-                raise RateLimitError(
-                    "the provider rate limit was hit (HTTP 429) for {0}".format(safe_url(url))
-                )
-
-            if 500 <= status_code < 600:
-                if attempt < attempts:
-                    time.sleep(self._retry_delay(response, attempt))
-                    continue
-                raise ProviderHTTPError(
-                    "the provider server failed (HTTP {0}) for {1}".format(
-                        status_code, safe_url(url)
-                    ),
-                    status_code=status_code,
-                )
-
-            if not response.ok:
-                raise ProviderHTTPError(
-                    "the provider answered with HTTP {0} for {1}".format(
-                        status_code, safe_url(url)
-                    ),
-                    status_code=status_code,
-                )
-
-            try:
-                data = response.json()
-            except ValueError:
-                raise ProviderHTTPError(
-                    "the answer was not JSON for {0}".format(safe_url(url)),
-                    status_code=status_code,
-                )
-
-            if is_rate_limited(data):
-                if attempt < attempts:
-                    time.sleep(self._retry_delay(response, attempt))
-                    continue
-                raise RateLimitError(
-                    "the provider rate limit was hit for {0}".format(safe_url(url))
-                )
-
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            self._to_cache(url, params, provider, data)
-            return JsonResponse(
-                data=data,
-                status_code=status_code,
-                quota=_quota_from(response),
-                elapsed_ms=elapsed_ms,
-                attempts=attempt,
-            )
+        finally:
+            self._remember(provider, attempt, quota, cached)
 
         raise ProviderError("the request did not run for {0}".format(safe_url(url)))
 
@@ -388,7 +474,11 @@ class HttpClient:
 
 
 def _quota_from(response: requests.Response) -> Dict[str, Any]:
-    """Return the quota headers of the answer, such as current_qps."""
+    """Return the quota headers of the answer, such as current_qps.
+
+    Tencent sends the whole quota in one header, as
+    "current_qps=3; limit_qps=500", so that header is read too.
+    """
     quota: Dict[str, Any] = {}
     for name, value in response.headers.items():
         lower = name.lower()
@@ -396,4 +486,13 @@ def _quota_from(response: requests.Response) -> Dict[str, Any]:
             quota[lower] = value
         elif lower.startswith("x-ratelimit-"):
             quota[lower] = value
+        elif lower == "x-limit":
+            for part in str(value).split(";"):
+                if "=" not in part:
+                    continue
+                key, _, item = part.partition("=")
+                key = key.strip().lower()
+                item = item.strip()
+                if key:
+                    quota[key] = item
     return quota

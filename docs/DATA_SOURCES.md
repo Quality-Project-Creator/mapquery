@@ -284,6 +284,11 @@ metres, this is the first thing to look at.
 
 ## Reproducing the trace
 
-`tools/trace_sources.py` re-runs every request above and refreshes the fixtures. It sleeps
-between calls on purpose: the shared keys belong to live websites, and hammering them would
-break the tool for everyone.
+`tools/smoke.py` calls every provider once and prints one status line for
+each of them. It sleeps between the calls on purpose: the shared keys
+belong to live websites, and hammering them would break the tool for
+everyone.
+
+The script that recorded the raw samples of this document is not part of
+the repository. The answers that the tests use are the files under
+`tests/fixtures/`.

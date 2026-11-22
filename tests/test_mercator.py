@@ -69,3 +69,10 @@ def test_the_divisor_is_not_a_polynomial_term() -> None:
     back = mc_to_ll(mercator[0], mercator[1])
     assert abs(back[0] - 116.403891) < 1e-6
     assert abs(back[1] - 39.914552) < 1e-6
+
+
+def test_the_forward_mercator_says_where_it_is_useful() -> None:
+    """The docstring of ll_to_mc says that it is only meant below 75 degrees."""
+    from mapquery.mercator import ll_to_mc
+
+    assert "75" in (ll_to_mc.__doc__ or "")

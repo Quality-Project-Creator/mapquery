@@ -230,7 +230,6 @@ correctly is the actual job.
 ├── pyproject.toml
 ├── README.md
 ├── .gitignore
-├── .env.example
 ├── docs/
 │   ├── PLAN.md                     # this file
 │   └── DATA_SOURCES.md             # the traced endpoints, with raw samples
@@ -241,6 +240,7 @@ correctly is the actual job.
 │   ├── config.py                   # env vars + config file, key lookup
 │   ├── models.py                   # Place, Route, GeoResult, ProviderResult
 │   ├── coords.py                   # wgs84 / gcj02 / bd09 transforms
+│   ├── mercator.py                 # the Baidu Mercator metres
 │   ├── http.py                     # session, retries, backoff, rate limiter
 │   ├── cache.py                    # small disk cache for repeated queries
 │   ├── engine.py                   # thread pool, fan-out, merge, partial failure
@@ -252,15 +252,22 @@ correctly is the actual job.
 │       ├── baidu.py                # direct + official
 │       ├── amap.py                 # direct + official
 │       ├── tencent.py              # direct + official
-│       └── signing.py              # baidu sn, amap sig, tencent sig
+│       └── direct_keys.py          # the keys of the direct channel
+├── tools/
+│   └── smoke.py                    # one live call per provider
 └── tests/
     ├── fixtures/                   # recorded real responses (JSON)
-    ├── test_coords.py
-    ├── test_models.py
-    ├── test_providers.py
-    ├── test_engine.py              # mocked HTTP: threads, failures, ordering
+    ├── test_cache.py
+    ├── test_cli.py
     ├── test_compare.py
-    └── test_cli.py
+    ├── test_config.py
+    ├── test_coords.py
+    ├── test_engine.py
+    ├── test_http.py
+    ├── test_mercator.py
+    ├── test_providers.py
+    ├── test_readme.py
+    └── test_render.py
 ```
 
 ---

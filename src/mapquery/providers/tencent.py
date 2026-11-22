@@ -31,8 +31,9 @@ DIRECT_FEATURES = frozenset({"search", "geocode", "reverse", "route", "district"
 # The features of the official channel.
 OFFICIAL_FEATURES = frozenset({"search", "geocode", "reverse", "route", "district"})
 
-# The route modes that work on both channels.
-MODES = frozenset({"driving", "walking", "biking", "transit"})
+# The route modes that work on both channels. The name of the cycling
+# mode is the one of the provider, "bicycling".
+MODES = frozenset({"driving", "walking", "bicycling", "transit"})
 
 
 class TencentProvider(Provider):
@@ -325,5 +326,8 @@ class TencentProvider(Provider):
         except (TypeError, ValueError):
             return
         if value != 0:
-            message = self._text(body.get("message")) or "the request failed"
-            raise ProviderError("Tencent answered: " + message, ProviderStatus.ERROR)
+            # The message of the provider is in Chinese. The interface is
+            # English only, so the message stays in the raw reply.
+            raise ProviderError(
+                "Tencent answered with an error", ProviderStatus.ERROR, raw=body
+            )

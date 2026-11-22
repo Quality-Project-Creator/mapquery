@@ -14,7 +14,9 @@ from mapquery.render import (
     render_json,
     render_result,
     render_status_line,
+    render_status_payload,
     render_table,
+    render_verbose_details,
 )
 
 # A small set of rows to render.
@@ -126,3 +128,81 @@ def test_a_rate_limited_provider_is_not_a_provider_with_no_results() -> None:
 
     assert "rate_limited" in text
     assert "rate limit" in text
+
+
+def test_a_cached_answer_says_so_in_the_status_line() -> None:
+    """An answer that came from the cache is marked."""
+    results = {
+        "tencent": ProviderResult(
+            provider="tencent",
+            status=ProviderStatus.OK,
+            channel=Channel.DIRECT,
+            elapsed_ms=3,
+            cached=True,
+        ),
+    }
+
+    text = render_status_line(results)
+
+    assert "tencent: ok (direct, cached, 3 ms)" in text
+
+
+def test_a_live_answer_does_not_say_that_it_is_cached() -> None:
+    """The normal answer has no cached mark."""
+    results = {
+        "tencent": ProviderResult(
+            provider="tencent",
+            status=ProviderStatus.OK,
+            channel=Channel.DIRECT,
+            elapsed_ms=3,
+        ),
+    }
+
+    text = render_status_line(results)
+
+    assert "tencent: ok (direct, 3 ms)" in text
+
+
+def test_the_json_output_holds_the_cached_flag() -> None:
+    """The flag is part of the answer of the provider."""
+    results = {
+        "tencent": ProviderResult(
+            provider="tencent",
+            status=ProviderStatus.OK,
+            channel=Channel.DIRECT,
+            elapsed_ms=3,
+            attempts=2,
+            cached=True,
+            quota={"current_qps": "3"},
+        ),
+    }
+
+    payload = render_status_payload(results)
+
+    assert payload["tencent"]["cached"] is True
+    assert payload["tencent"]["attempts"] == 2
+    assert payload["tencent"]["quota"]["current_qps"] == "3"
+
+
+def test_the_verbose_lines_hold_the_facts_of_the_request() -> None:
+    """The verbose mode shows the channel, the time and the attempts."""
+    results = {
+        "tencent": ProviderResult(
+            provider="tencent",
+            status=ProviderStatus.OK,
+            channel=Channel.OFFICIAL,
+            elapsed_ms=42,
+            attempts=3,
+            cached=False,
+            quota={"current_qps": "3", "limit_qps": "5"},
+        ),
+    }
+
+    text = render_verbose_details(results)
+
+    assert "tencent" in text
+    assert "channel official" in text
+    assert "42 ms" in text
+    assert "3 attempt(s)" in text
+    assert "from the network" in text
+    assert "current_qps=3" in text

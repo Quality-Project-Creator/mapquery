@@ -2,9 +2,13 @@
 
 Keys are read from the environment first. Then an optional TOML file is
 read. The file only fills in what the environment does not set.
+
+A file that cannot be parsed is not used at all. The tool says so and
+keeps working, so a broken file never silently takes the keys away.
 """
 
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
@@ -24,6 +28,10 @@ DEFAULT_RATE_LIMITS = {
     "tencent": 5.0,
 }
 
+# The connect timeout of one request, in seconds. The read timeout is the
+# timeout of the config.
+DEFAULT_CONNECT_TIMEOUT = 3.1
+
 # Environment variable name for every key.
 ENV_VARS = {
     "baidu_ak": "BAIDU_MAP_AK",
@@ -42,23 +50,61 @@ PROVIDER_KEY_ENV = {
 }
 
 
-def _load_toml(path: str) -> Dict[str, Any]:
-    """Read a TOML file. Return an empty dict when it cannot be read."""
+class ConfigFileError(Exception):
+    """The config file exists but cannot be parsed."""
+
+
+def warn_about_config_file(path: str, error: Exception) -> None:
+    """Say that the config file is broken and that it is ignored."""
+    print(
+        "Warning: the config file {0} cannot be parsed, so it is ignored. ({1})".format(
+            path, error
+        ),
+        file=sys.stderr,
+    )
+
+
+def _toml_reader() -> Any:
+    """Return the TOML reader of this Python. Return None when there is none."""
     try:
         import tomllib  # type: ignore[import-not-found]
     except ImportError:
         try:
             import tomli as tomllib  # type: ignore[no-redef]
         except ImportError:
-            # Python 3.9 has no TOML reader in the standard library and
-            # the project has no other dependency, so the simple reader
-            # below is used.
-            return _load_simple_toml(path)
+            return None
+    return tomllib
+
+
+def read_config_file(path: str) -> Dict[str, Any]:
+    """Return the data of the config file.
+
+    A file that is not there gives an empty dict. A file that cannot be
+    parsed raises ConfigFileError, so the caller can say so and keep
+    working.
+    """
+    module = _toml_reader()
+    if module is None:
+        # Python 3.9 has no TOML reader in the standard library and the
+        # project has no other dependency, so the simple reader below is
+        # used.
+        return _load_simple_toml(path)
 
     try:
         with open(path, "rb") as handle:
-            return dict(tomllib.load(handle))
-    except (OSError, ValueError):
+            return dict(module.load(handle))
+    except OSError:
+        return {}
+    except ValueError as exc:
+        raise ConfigFileError("the file is not valid TOML: {0}".format(exc))
+
+
+def _load_toml(path: str) -> Dict[str, Any]:
+    """Read a TOML file. Return an empty dict when it cannot be read."""
+    try:
+        return read_config_file(path)
+    except ConfigFileError as exc:
+        warn_about_config_file(path, exc)
         return {}
 
 
@@ -69,6 +115,9 @@ def _load_simple_toml(path: str) -> Dict[str, Any]:
     in square brackets and "name = value" lines. The value is a number
     when it looks like one, a true or a false when it says so, and text
     otherwise.
+
+    A value whose quote is not closed is a broken file. It raises
+    ConfigFileError, the same way the TOML library does.
     """
     data: Dict[str, Any] = {}
     section: Dict[str, Any] = data
@@ -93,7 +142,13 @@ def _load_simple_toml(path: str) -> Dict[str, Any]:
         if "=" not in text:
             continue
         name, _, value = text.partition("=")
-        section[name.strip()] = _simple_value(value.strip())
+        value = value.strip()
+        if value[:1] in ('"', "'"):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise ConfigFileError(
+                    "the value of {0} is not closed".format(name.strip())
+                )
+        section[name.strip()] = _simple_value(value)
 
     return data
 
@@ -157,6 +212,7 @@ class Config:
     tencent_key: str = ""
     tencent_sk: str = ""
     timeout: float = 10.0
+    connect_timeout: float = DEFAULT_CONNECT_TIMEOUT
     retries: int = 2
     jobs: int = 8
     cache_dir: str = DEFAULT_CACHE_DIR
@@ -220,6 +276,9 @@ class Config:
         )
 
         config.timeout = _as_float(data.get("timeout"), config.timeout)
+        config.connect_timeout = _as_float(
+            data.get("connect_timeout"), config.connect_timeout
+        )
         config.retries = _as_int(data.get("retries"), config.retries)
         config.jobs = _as_int(data.get("jobs"), config.jobs)
 

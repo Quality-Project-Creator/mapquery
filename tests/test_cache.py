@@ -63,3 +63,43 @@ def test_secret_fields_are_not_stored(tmp_path) -> None:
     raw = (tmp_path / (key + ".json")).read_text(encoding="utf-8")
     assert "secret" not in raw
     assert cache.get(key) == {"content": [{"name": "ok"}]}
+
+
+def test_the_cache_write_is_atomic(tmp_path) -> None:
+    """Eight threads that write the same key leave a file that can be read.
+
+    The value is written to a temporary file and then moved over the old
+    one, so a reader never sees half a file.
+    """
+    import threading
+
+    cache = Cache(cache_dir=str(tmp_path))
+    key = _key()
+
+    def writer(number: int) -> None:
+        """Write the same key again and again."""
+        for _ in range(10):
+            cache.set(key, {"number": number, "text": "x" * 500})
+
+    threads = [threading.Thread(target=writer, args=(number,)) for number in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    # Only the file of the key is there, no temporary file is left.
+    assert [path.name for path in tmp_path.iterdir()] == [key + ".json"]
+
+    record = json.loads((tmp_path / (key + ".json")).read_text(encoding="utf-8"))
+    assert "value" in record
+    assert record["value"]["number"] in range(8)
+
+
+def test_a_broken_cache_file_is_ignored(tmp_path) -> None:
+    """A file that cannot be read is treated as no answer."""
+    cache = Cache(cache_dir=str(tmp_path))
+    key = _key()
+
+    (tmp_path / (key + ".json")).write_text("{not json", encoding="utf-8")
+
+    assert cache.get(key) is None

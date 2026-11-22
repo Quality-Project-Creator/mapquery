@@ -657,8 +657,11 @@ class BaiduProvider(Provider):
             raise ProviderError("Baidu sent no data", ProviderStatus.ERROR)
         status = body.get("status")
         if status is not None and int(status) != 0:
-            message = self._text(body.get("message")) or "the request failed"
-            raise ProviderError("Baidu answered: " + message, ProviderStatus.ERROR)
+            # The message of the provider can be in Chinese. The interface
+            # is English only, so the message stays in the raw reply.
+            raise ProviderError(
+                "Baidu answered with an error", ProviderStatus.ERROR, raw=body
+            )
 
     def _check_rate_limit(self, body: Any) -> None:
         """Raise a rate limit error when the body says the rate is too high."""

@@ -1,0 +1,174 @@
+"""Tests for the README and the docs.
+
+The README is the contract of the tool. Every claim in it must be true,
+so the words that carry a promise are checked here.
+
+No test touches the network.
+"""
+
+import os
+from typing import List
+
+import pytest
+
+# The root of the repository.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The README of the tool.
+README = os.path.join(ROOT, "README.md")
+
+# The plan of the version.
+PLAN = os.path.join(ROOT, "docs", "PLAN.md")
+
+# The notes of the traced data sources.
+DATA_SOURCES = os.path.join(ROOT, "docs", "DATA_SOURCES.md")
+
+
+def read(path: str) -> str:
+    """Return the text of one file of the repository."""
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def layout_files(text: str) -> List[str]:
+    """Return the names of the files of a tree that is drawn in the text."""
+    names: List[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(("├", "└", "│")):
+            continue
+        cleaned = stripped.lstrip("│├└─ ")
+        name = cleaned.split("#")[0].strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def every_file_of_the_repo() -> List[str]:
+    """Return the name of every file of the repository."""
+    names: List[str] = []
+    for folder, _folders, files in os.walk(ROOT):
+        if ".git" in folder or "__pycache__" in folder:
+            continue
+        for name in files:
+            names.append(name)
+    return names
+
+
+def every_folder_of_the_repo() -> List[str]:
+    """Return the name of every folder of the repository."""
+    names: List[str] = []
+    for folder, folders, _files in os.walk(ROOT):
+        if ".git" in folder or "__pycache__" in folder:
+            continue
+        for name in folders:
+            names.append(name)
+    return names
+
+
+def test_the_readme_says_that_the_name_matcher_works_inside_one_script() -> None:
+    """The README does not promise a match between two scripts."""
+    text = read(README)
+
+    assert "are compared in a fair way" not in text
+    assert "one script" in text
+
+
+def test_the_readme_says_that_the_position_rule_carries_a_latin_query() -> None:
+    """The README says that the position rule is what carries the match."""
+    text = read(README)
+
+    assert "25 metres apart" in text
+    assert "the position based" in text
+    assert "25 metre rule" in text
+
+
+def test_the_readme_says_that_the_25_metre_rule_holds_for_any_two_places() -> None:
+    """The 25 metre rule holds for any two places."""
+    text = read(README)
+
+    assert "no matter which provider" in text
+
+
+def test_the_readme_says_that_a_cluster_is_a_chain() -> None:
+    """The spread of a cluster can be bigger than the distance of the match."""
+    text = read(README)
+
+    assert "chain" in text
+    assert "spread_max_m" in text
+
+
+def test_the_readme_shows_that_a_cached_answer_is_marked() -> None:
+    """The status line shows that an answer came from the cache."""
+    text = read(README)
+
+    assert "cached" in text
+
+
+def test_the_readme_names_the_tools_folder() -> None:
+    """The project layout holds the tools folder."""
+    text = read(README)
+
+    assert "tools/" in text
+    assert "smoke.py" in text
+
+
+def test_the_readme_does_not_ask_tencent_for_the_wrong_cycling_mode() -> None:
+    """The cycling mode is called bicycling for Amap and for Tencent."""
+    text = read(README)
+
+    assert "`biking`" not in text
+    assert "`bicycling`" in text
+
+
+def test_the_readme_does_not_show_a_rate_limit_as_a_plain_error() -> None:
+    """The example of the route command keeps the rate limit."""
+    text = read(README)
+
+    assert "tencent: rate_limited" in text
+
+
+def test_the_layout_of_the_readme_only_names_files_that_exist() -> None:
+    """Every file of the layout of the README is in the repository."""
+    names = every_file_of_the_repo()
+
+    folders = every_folder_of_the_repo()
+
+    for name in layout_files(read(README)):
+        if name.endswith("/"):
+            relative = name.rstrip("/")
+            if os.path.isdir(os.path.join(ROOT, relative)):
+                continue
+            assert relative.split("/")[-1] in folders, "{0} is not in the repository".format(name)
+            continue
+        assert name in names, "{0} is not in the repository".format(name)
+
+
+def test_the_layout_of_the_plan_only_names_files_that_exist() -> None:
+    """Every file of the layout of the plan is in the repository."""
+    names = every_file_of_the_repo()
+
+    folders = every_folder_of_the_repo()
+
+    for name in layout_files(read(PLAN)):
+        if name.endswith("/"):
+            relative = name.rstrip("/")
+            if os.path.isdir(os.path.join(ROOT, relative)):
+                continue
+            assert relative.split("/")[-1] in folders, "{0} is not in the repository".format(name)
+            continue
+        assert name in names, "{0} is not in the repository".format(name)
+
+
+def test_the_data_sources_point_at_a_script_that_is_in_the_repository() -> None:
+    """The notes of the trace point at a script that is really there."""
+    text = read(DATA_SOURCES)
+
+    assert "tools/trace_sources.py" not in text
+    assert "tools/smoke.py" in text
+
+
+@pytest.mark.parametrize("name", ["config.toml"])
+def test_the_config_file_is_never_in_the_repository(name: str) -> None:
+    """The file with the keys of the user is never in the repository."""
+    assert name not in every_file_of_the_repo()

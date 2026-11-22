@@ -14,10 +14,8 @@ The rules are simple:
   after a normal form pass, after the spaces are removed and in small
   letters. A name ratio of 0.55 is enough.
 - Two places that are less than 25 metres apart are the same place, even
-  when the names are different. That is the same building.
-- Two places of one provider with the same name that are less than 25
-  metres apart are the same place too. A provider can answer with the
-  same place twice.
+  when the names are different. That is the same building. This rule
+  holds for any two places, also for two places of one provider.
 """
 
 import difflib
@@ -63,7 +61,8 @@ def is_same_place(first: Place, second: Place) -> bool:
 
     They are the same place when they are close and their names look
     alike, or when they are very close. The second rule catches the same
-    building under two different names.
+    building under two different names. It holds for any two places, also
+    for two places of one provider.
     """
     gap = distance_between(first, second)
     if gap <= SAME_PLACE_DISTANCE_M:
@@ -72,17 +71,6 @@ def is_same_place(first: Place, second: Place) -> bool:
         return False
     ratio = name_similarity(normalise_name(first.name), normalise_name(second.name))
     return ratio >= MATCH_NAME_RATIO
-
-
-def is_same_duplicate(first: Place, second: Place) -> bool:
-    """Return True when two places of one provider are the same place.
-
-    A provider can answer with the same place twice. Two rows with the
-    same name that are less than 25 metres apart are the same place.
-    """
-    if normalise_name(first.name) != normalise_name(second.name):
-        return False
-    return distance_between(first, second) <= SAME_PLACE_DISTANCE_M
 
 
 class _UnionFind:
@@ -182,11 +170,18 @@ def compare_places(
     groups = _UnionFind(len(entries))
     for first in range(len(entries)):
         for second in range(first + 1, len(entries)):
-            if entries[first][0] == entries[second][0]:
-                if is_same_duplicate(entries[first][1], entries[second][1]):
-                    groups.union(first, second)
+            first_place = entries[first][1]
+            second_place = entries[second][1]
+            if distance_between(first_place, second_place) <= SAME_PLACE_DISTANCE_M:
+                # The 25 metre rule holds for any two places, also for two
+                # places of one provider.
+                groups.union(first, second)
                 continue
-            if is_same_place(entries[first][1], entries[second][1]):
+            if entries[first][0] == entries[second][0]:
+                # Two places of one provider that are further apart are two
+                # different places, also when they have the same name.
+                continue
+            if is_same_place(first_place, second_place):
                 groups.union(first, second)
 
     # Keep the order of the clusters the same as the order of the answers.

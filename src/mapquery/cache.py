@@ -8,6 +8,8 @@ value is written.
 import hashlib
 import json
 import os
+import tempfile
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -16,6 +18,10 @@ DEFAULT_CACHE_DIR = "~/.cache/mapquery"
 
 # The default lifetime of a cached answer, in seconds.
 DEFAULT_TTL_SECONDS = 3600.0
+
+# The lock that guards the writes. It is shared by every cache, so two
+# threads never write the same file at the same time.
+WRITE_LOCK = threading.Lock()
 
 # Field names that must never be written to disk.
 SECRET_FIELDS = frozenset(
@@ -104,17 +110,39 @@ class Cache:
         return record.get("value")
 
     def set(self, key: str, value: Any) -> None:
-        """Store a value under the given key."""
+        """Store a value under the given key.
+
+        The value is written to a temporary file in the same folder and
+        then moved over the old one. That move is atomic, so a reader
+        never sees half a file, and the write is guarded by a lock, so
+        two threads never write the same file at the same time.
+        """
         if not self.enabled:
             return
 
         record = {"created": time.time(), "value": _scrub(value)}
+        path = self.path_for(key)
+        temp_path = ""
         try:
             os.makedirs(self.cache_dir, exist_ok=True)
-            with open(self.path_for(key), "w", encoding="utf-8") as handle:
-                json.dump(record, handle, ensure_ascii=False, default=str)
+            with WRITE_LOCK:
+                handle, temp_path = tempfile.mkstemp(
+                    prefix=os.path.basename(path) + ".", suffix=".tmp", dir=self.cache_dir
+                )
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    json.dump(record, stream, ensure_ascii=False, default=str)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temp_path, path)
+                temp_path = ""
         except (OSError, TypeError, ValueError):
             pass
+        finally:
+            if temp_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
 
     def clear(self) -> None:
         """Remove every file in the cache folder."""

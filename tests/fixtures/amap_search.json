@@ -9,7 +9,7 @@ Thank you very much!</p>
 <table>
 <tr>
 <td>URL:</td>
-<td>http://www.amap.com/_AMapService/v3/place/text?keywords=%E5%A4%A9%E5%AE%89%E9%97%A8&amp;city=110000&amp;offset=5&amp;key=2f282f369e388ef01bae260cbc35edce&amp;platform=JS&amp;s=rsv3&amp;logversion=2.0&amp;sdkversion=2.0&amp;appname=mapquery&amp;cetype=unify</td>
+<td>http://www.amap.com/_AMapService/v3/place/text?keywords=%E5%A4%A9%E5%AE%89%E9%97%A8&amp;city=110000&amp;offset=5&amp;key=MASKED-AMAP-FRONT-END-KEY&amp;platform=JS&amp;s=rsv3&amp;logversion=2.0&amp;sdkversion=2.0&amp;appname=mapquery&amp;cetype=unify</td>
 </tr>
 <tr>
 <td>Server:</td>

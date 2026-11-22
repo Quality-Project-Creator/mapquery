@@ -162,7 +162,24 @@ mapq config set amap key "your key here"
 mapq config show          # shows the settings, the keys are masked
 ```
 
+A new config file starts with the settings of the tool:
+
+```toml
+timeout = 10
+connect_timeout = 3.1
+retries = 2
+jobs = 8
+```
+
+The connect timeout is the time that the tool waits for the connection,
+the timeout is the time that it waits for the answer.
+
 The environment always wins over the file.
+
+The file is written with the rights of your user only, because it holds
+the keys. A file that cannot be parsed is never used and never
+overwritten: the tool names the file, says that it is ignored and keeps
+working with the environment.
 
 ---
 
@@ -181,6 +198,10 @@ Options: `--city`, `--near lng,lat`, `--radius M`, `--limit N`.
 With `--near` the tool also shows the distance from that point. A nearby
 search is not possible on the direct channel of Baidu and of Tencent, so
 those two report `not_supported` and the other providers still answer.
+
+A search without a keyword, a geocode without an address, an empty
+`--city` and an empty `--providers` are usage mistakes. The tool stops
+with the exit code 2 and says what is wrong, before it calls a provider.
 
 ### `mapq geocode <address>`
 
@@ -229,7 +250,7 @@ mapq route 天安门 116.39667,39.90864 --mode driving
 ```
 
 ```
-baidu: not_supported (the channel cannot do this) | amap: ok (direct, 381 ms) | tencent: error (Tencent Maps could not find the start point: the provider rate limit was hit for https://apis.map.qq.com/ws/geocoder/v1/)
+baidu: not_supported (the channel cannot do this) | amap: ok (direct, 381 ms) | tencent: rate_limited (Tencent Maps could not find the start point: the provider rate limit was hit for https://apis.map.qq.com/ws/geocoder/v1/)
 
  provider ┃ mode    ┃ distance_m ┃ distance_km ┃ duration_min
 ━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━
@@ -245,11 +266,13 @@ Steps:
 ```
 
 Modes: `driving`, `walking`, `cycling`, `transit`. Every provider has its
-own name for a mode, so `cycling` becomes `bicycling` for Amap and `biking`
-for Tencent. A provider that cannot do the mode says so.
+own name for a mode, so `cycling` becomes `bicycling` for Amap and for
+Tencent. A provider that cannot do the mode says so.
 
 The route of Baidu needs a key of your own. The routing service is switched
 off on the shared AK, so the direct channel of Baidu reports `not_supported`.
+Baidu has no walking, cycling or transit route at all, so it reports
+`not_supported` for those modes on every channel.
 
 ### `mapq matrix --from "a;b" --to "c;d"`
 
@@ -273,6 +296,12 @@ baidu: ok (direct, 11 ms) | amap: ok (direct, 9 ms) | tencent: ok (direct, 3604 
 
 These are straight line distances. They are not road distances and they are
 not walking distances.
+
+An address in the matrix is geocoded with a provider that really answers.
+The providers are tried in turn, so a rate limited provider does not stop
+the others. The status line shows every provider that was asked, with its
+own status. When no provider can find a place, the command says so and
+stops with the exit code 1.
 
 ### `mapq compare <keyword>`
 
@@ -351,6 +380,12 @@ baidu: ok (direct, 142 ms) | amap: not_configured (no AMAP_API_KEY)
 
 The line is always there, so you always know who answered.
 
+An answer that came from the local cache says so:
+
+```
+tencent: ok (direct, cached, 3 ms)
+```
+
 | Format | Flag | Where it goes |
 |---|---|---|
 | Table | `--table` (the default) | The status line and the table go to the standard output. |
@@ -362,6 +397,18 @@ mapq search 天安门 --city 北京 --json
 mapq search 天安门 --city 北京 --csv > places.csv
 ```
 
+The JSON output holds the facts of every call: the status, the channel, the
+time, the number of attempts, the flag `cached` and the quota headers of
+the answer.
+
+The CSV output of the compare command holds the places first, then the
+clusters, then the consensus. A row with `[places]`, `[clusters]` or
+`[consensus]` in the first column marks the section that comes after it.
+The cluster rows use the same columns as the place rows: the provider
+column holds the providers of the cluster, the point columns hold the
+centre of the cluster, and the two extra columns hold the number of places
+and the largest distance.
+
 The global options work before the command and after it:
 
 ```bash
@@ -369,25 +416,37 @@ mapq --json search 天安门
 mapq search 天安门 --json
 ```
 
+Only one format can be used. `--json` together with `--csv` stops the
+command with the exit code 2.
+
 Other global options:
 
 | Option | Meaning |
 |---|---|
-| `--providers baidu,amap` | Call only these providers. |
+| `--providers baidu,amap` | Call only these providers. An empty list is a usage mistake. |
 | `--jobs N` | How many providers are called at the same time. The default is 8. |
-| `--timeout S` | The timeout of one request in seconds. The default is 10. |
+| `--timeout S` | The read timeout of one request in seconds. The default is 10. |
 | `--retries N` | How many times a failed request is tried again. The default is 2. |
 | `--no-cache` | Do not use the local cache. |
 | `--verbose` | Print more about what happens. |
 | `--version` | Print the version. |
 
+The verbose mode adds one line for every provider under the status line.
+It holds the channel, the time, the number of attempts, the place the
+answer came from and the quota headers, when there are any:
+
+```
+baidu: channel direct, 142 ms, 1 attempt(s), from the network
+tencent: channel direct, 90 ms, 3 attempt(s), from the network, quota current_qps=3, limit_qps=500
+```
+
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | At least one provider answered. |
+| 0 | At least one provider answered, or the matrix could be computed. |
 | 1 | Every provider failed. |
-| 2 | The command was used in the wrong way, such as a bad point. |
+| 2 | The command was used in the wrong way, such as a bad point or an empty keyword. |
 
 ---
 
@@ -425,7 +484,13 @@ The tool does this in four steps.
 
 **1. Normalise the names.** Every name is put in the normal form of
 Unicode, the spaces are taken away and the letters are made small. So
-`"Tiananmen  Square"` and `"天安门广场"` are compared in a fair way.
+`"Tiananmen  Square"` and `"tiananmen square"` are the same name.
+
+The name matcher works inside one script. It cannot bridge two scripts:
+`"Tiananmen Square"` and `"天安门广场"` have a name ratio of 0.000, so
+they are never matched by name. A Latin query against Chinese names is
+matched by position and by the 25 metre rule, and the position based
+rule is what carries it.
 
 **2. Match the places.** Two places of different providers are the same
 place when both of these are true:
@@ -434,7 +499,9 @@ place when both of these are true:
 - the names look alike, with a similarity of 0.55 or more.
 
 Two places that are less than 25 metres apart are the same place, even when
-the names are different. That is the same building.
+the names are different. That is the same building. This rule holds for
+any two places, no matter which provider they came from, so two places of
+one provider that are 25 metres apart are the same place too.
 
 **3. Build the clusters.** The matched places are grouped. A cluster holds
 the places that are all the same place. A cluster can hold several places
@@ -447,6 +514,10 @@ of the places in it, and two numbers:
   This is the worst case.
 - `spread_mean_m`: the mean distance between the places of the cluster.
   This is the usual case.
+
+A cluster is a chain of matches, so the spread of a cluster can be bigger
+than the distance that was used to match. The `spread_max_m` column is the
+number to look at.
 
 ### What the output means
 
@@ -490,6 +561,10 @@ channel, so you have to set the key of that provider. A "no" means that
 the provider does not have that feature at all. Baidu only has driving
 routes in this tool.
 
+The cycling route of Amap is on the v4 route of the official channel, and
+the cycling route of Tencent is on `direction/v1/bicycling`. The name of
+the mode is `bicycling` for both of them.
+
 A few more honest notes:
 
 - A provider that is rate limited is reported as `rate_limited`. That is
@@ -503,6 +578,8 @@ A few more honest notes:
   moment and try again, or set a key of your own.
 - The tool only calls the data routes of the providers. It never opens a
   browser and it never reads a web page.
+- The messages of the providers are not shown in the interface, because
+  they can be in Chinese. The tool says what happened in English.
 
 ---
 
@@ -559,18 +636,21 @@ mapquery/
 │       ├── amap.py                 # both channels of Amap
 │       ├── tencent.py              # both channels of Tencent
 │       └── direct_keys.py          # the keys of the direct channel
+├── tools/
+│   └── smoke.py                    # one live call per provider
 └── tests/
     ├── fixtures/                   # the recorded real answers
-    ├── test_coords.py
-    ├── test_mercator.py
-    ├── test_config.py
     ├── test_cache.py
-    ├── test_http.py
-    ├── test_engine.py
-    ├── test_providers.py
+    ├── test_cli.py
     ├── test_compare.py
-    ├── test_render.py
-    └── test_cli.py
+    ├── test_config.py
+    ├── test_coords.py
+    ├── test_engine.py
+    ├── test_http.py
+    ├── test_mercator.py
+    ├── test_providers.py
+    ├── test_readme.py
+    └── test_render.py
 ```
 
 ---

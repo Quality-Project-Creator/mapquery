@@ -12,6 +12,7 @@ The exit codes are:
 """
 
 import argparse
+import json
 import os
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -19,11 +20,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import __version__
 from .cache import Cache
 from .compare import compare_places
-from .config import DEFAULT_CONFIG_PATH, Config
+from .config import DEFAULT_CONFIG_PATH, Config, ConfigFileError, read_config_file
 from .coords import CoordSystem, convert, haversine_m
 from .engine import run_many
 from .http import HttpClient
 from .models import (
+    Channel,
     Coord,
     GeoResult,
     Place,
@@ -35,20 +37,23 @@ from .models import (
 from .providers import PROVIDER_NAMES, get_provider
 from .providers.base import FEATURES, Provider
 from .render import (
+    render_csv,
     render_result,
     render_status_line,
     render_status_payload,
     render_table,
+    render_verbose_details,
 )
 
 # The coordinate systems of the convert command.
 SYSTEMS = ("wgs84", "gcj02", "bd09")
 
 # The route modes of the command and the name that every provider uses.
+# The name of the cycling mode is the one of the provider, "bicycling".
 ROUTE_MODES: Dict[str, Dict[str, str]] = {
     "driving": {"baidu": "driving", "amap": "driving", "tencent": "driving"},
     "walking": {"baidu": "walking", "amap": "walking", "tencent": "walking"},
-    "cycling": {"baidu": "cycling", "amap": "bicycling", "tencent": "biking"},
+    "cycling": {"baidu": "cycling", "amap": "bicycling", "tencent": "bicycling"},
     "transit": {"baidu": "transit", "amap": "transit", "tencent": "transit"},
 }
 
@@ -81,10 +86,11 @@ CONFIG_HEADER = """\
 """
 
 # The settings that a new config file starts with.
-CONFIG_SETTINGS = {
-    "timeout": "10",
-    "retries": "2",
-    "jobs": "8",
+CONFIG_SETTINGS: Dict[str, Any] = {
+    "timeout": 10,
+    "connect_timeout": 3.1,
+    "retries": 2,
+    "jobs": 8,
 }
 
 
@@ -110,27 +116,25 @@ def _global_options() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="the providers to call, such as baidu,amap",
     )
-    parser.add_argument(
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument(
         "--json",
-        dest="format",
-        action="store_const",
-        const="json",
+        dest="json",
+        action="store_true",
         default=argparse.SUPPRESS,
         help="print the answer as JSON",
     )
-    parser.add_argument(
+    formats.add_argument(
         "--table",
-        dest="format",
-        action="store_const",
-        const="table",
+        dest="table",
+        action="store_true",
         default=argparse.SUPPRESS,
         help="print the answer as a table",
     )
-    parser.add_argument(
+    formats.add_argument(
         "--csv",
-        dest="format",
-        action="store_const",
-        const="csv",
+        dest="csv",
+        action="store_true",
         default=argparse.SUPPRESS,
         help="print the answer as CSV",
     )
@@ -321,8 +325,24 @@ class Settings:
 
 
 def _format_of(args: argparse.Namespace) -> str:
-    """Return the wanted output format of the command line."""
-    return getattr(args, "format", "table") or "table"
+    """Return the wanted output format of the command line.
+
+    Only one format can be used. The check is done here as well, so a
+    format that is given before the command and one that is given after
+    it are caught too.
+    """
+    chosen = [
+        name for name in ("json", "table", "csv") if getattr(args, name, False)
+    ]
+    if len(chosen) > 1:
+        raise UsageError(
+            "use only one of --json, --table and --csv, not {0}".format(
+                " and ".join("--" + name for name in chosen)
+            )
+        )
+    if chosen:
+        return chosen[0]
+    return "table"
 
 
 # ----------------------------------------------------------------------
@@ -336,23 +356,37 @@ def _selected_providers(args: argparse.Namespace) -> List[str]:
     The order of the tool is kept, so the output is always the same.
     """
     raw = getattr(args, "providers", None)
-    if not raw:
+    if raw is None:
         return list(PROVIDER_NAMES)
 
     wanted = []
     for part in str(raw).split(","):
         name = part.strip().lower()
         if not name:
-            continue
+            raise UsageError(
+                "the providers must not be empty. Use one of {0}.".format(
+                    ", ".join(PROVIDER_NAMES)
+                )
+            )
         if name not in PROVIDER_NAMES:
             raise UsageError(
                 "unknown provider: {0}. Use one of {1}.".format(name, ", ".join(PROVIDER_NAMES))
             )
         wanted.append(name)
 
-    if not wanted:
-        return list(PROVIDER_NAMES)
     return [name for name in PROVIDER_NAMES if name in wanted]
+
+
+def _text_of(value: Any, what: str) -> str:
+    """Return the text of an argument. Raise UsageError when it is empty.
+
+    An empty keyword or an empty address is a mistake of the user, so it
+    stops the command before a live call is made.
+    """
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise UsageError("the {0} must not be empty".format(what))
+    return text
 
 
 def _parse_point(text: Any) -> Optional[Coord]:
@@ -476,10 +510,36 @@ def _call_providers(
     order in which the calls finished.
     """
     tasks: Dict[str, Callable[[], Any]] = {}
+    channels: Dict[str, Channel] = {}
     for name in providers:
         provider = get_provider(name, settings.config, settings.http)
         tasks[name] = _make_task(provider, feature, action)
-    return run_many(tasks, jobs=settings.config.jobs)
+        channels[name] = provider.active_channel()
+    results = run_many(tasks, jobs=settings.config.jobs, channels=channels)
+    _add_http_state(settings, results)
+    return results
+
+
+def _add_http_state(
+    settings: Settings,
+    results: Dict[str, ProviderResult],
+) -> None:
+    """Give every result the facts of the request that it needed.
+
+    The number of attempts, the quota headers of the answer and the flag
+    that says that the answer came from the cache are known by the http
+    layer, so they are copied into the result here.
+    """
+    for name, result in results.items():
+        state = settings.http.state_for(name)
+        if not state:
+            continue
+        if state.get("attempts"):
+            result.attempts = int(state["attempts"])
+        if state.get("quota"):
+            result.quota = dict(state["quota"])
+        if state.get("cached"):
+            result.cached = True
 
 
 def _reason_of(result: ProviderResult) -> str:
@@ -497,33 +557,49 @@ def _exit_code(results: Dict[str, ProviderResult]) -> int:
     return 1
 
 
+def _print_status(args: argparse.Namespace, results: Dict[str, ProviderResult]) -> None:
+    """Print the status line and the extra lines of the verbose mode."""
+    print(render_status_line(results))
+    if getattr(args, "verbose", False):
+        print(render_verbose_details(results))
+
+
 def _finish(
     args: argparse.Namespace,
     rows: List[Dict[str, Any]],
     columns: Sequence[str],
     payload: Dict[str, Any],
     results: Dict[str, ProviderResult],
+    exit_code: Optional[int] = None,
 ) -> int:
-    """Print the answer and return the exit code."""
+    """Print the answer and return the exit code.
+
+    The exit code is 0 when a provider answered and 1 when none of them
+    did. A command that has its own rule, like the matrix, gives the code
+    that it wants.
+    """
     fmt = _format_of(args)
 
     if fmt == "table":
-        print(render_status_line(results))
+        _print_status(args, results)
         print("")
         print(render_result(rows, columns, payload, fmt))
         if not rows and not all(result.is_ok for result in results.values()):
             print("No provider could answer with data.")
-        return _exit_code(results)
+        return _exit_code(results) if exit_code is None else exit_code
 
     if fmt == "csv":
         # The CSV goes to the standard output, so the status line goes to
         # the error output. That keeps the file clean.
         print(render_status_line(results), file=sys.stderr)
+        if getattr(args, "verbose", False):
+            print(render_verbose_details(results), file=sys.stderr)
     elif getattr(args, "verbose", False):
         print(render_status_line(results), file=sys.stderr)
+        print(render_verbose_details(results), file=sys.stderr)
 
     print(render_result(rows, columns, payload, fmt))
-    return _exit_code(results)
+    return _exit_code(results) if exit_code is None else exit_code
 
 
 # ----------------------------------------------------------------------
@@ -535,8 +611,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
     """Run the search command."""
     settings = Settings(args)
     providers = _selected_providers(args)
-    keyword = args.keyword
-    city = args.city
+    keyword = _text_of(args.keyword, "keyword")
+    city = _text_of(args.city, "city") if args.city is not None else None
     limit = _limit_of(args)
     near = _point_of(args.near, "the near point") if args.near else None
     radius = args.radius
@@ -595,8 +671,8 @@ def _cmd_geocode(args: argparse.Namespace) -> int:
     """Run the geocode command."""
     settings = Settings(args)
     providers = _selected_providers(args)
-    address = args.address
-    city = args.city
+    address = _text_of(args.address, "address")
+    city = _text_of(args.city, "city") if args.city is not None else None
 
     def action(provider: Provider) -> GeoResult:
         return provider.geocode(address, city=city)
@@ -678,6 +754,10 @@ def _resolve_point(provider: Provider, text: str, what: str) -> Coord:
     The text is a point, such as "116.397,39.909", or an address. An
     address is geocoded with the same provider. When the provider cannot
     do it, the error says which end of the route failed.
+
+    The status of the error is never changed. A provider that is rate
+    limited stays rate limited, a provider that timed out stays a
+    timeout.
     """
     point = _parse_point(text)
     if point is not None:
@@ -693,7 +773,7 @@ def _resolve_point(provider: Provider, text: str, what: str) -> Coord:
             )
         raise ProviderError(
             "{0} could not find {1}: {2}".format(provider.display_name, what, exc.message),
-            ProviderStatus.ERROR,
+            exc.status,
         )
     return (result.lng, result.lat)
 
@@ -742,7 +822,7 @@ def _cmd_route(args: argparse.Namespace) -> int:
 
     fmt = _format_of(args)
     if fmt == "table":
-        print(render_status_line(results))
+        _print_status(args, results)
         print("")
         print(render_table(rows, columns))
         _print_steps(routes)
@@ -784,7 +864,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         raise UsageError("the matrix needs at least one point on each side")
 
     # A point that is a number is used as it is. An address is geocoded
-    # with the first provider that can do it.
+    # with a provider that really answers.
     from_points: List[Optional[Coord]] = []
     to_points: List[Optional[Coord]] = []
     for text in from_texts:
@@ -795,33 +875,56 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
     needed = [text for text in from_texts + to_texts if _parse_point(text) is None]
 
     results: Dict[str, ProviderResult] = {}
+    resolved: Dict[str, Coord] = {}
     if needed:
-        def action(provider: Provider) -> List[Optional[Coord]]:
+        def action(provider: Provider) -> Any:
             found: List[Optional[Coord]] = []
+            failure: Optional[ProviderError] = None
             for text in needed:
                 try:
                     result = provider.geocode(text)
                     found.append((result.lng, result.lat))
-                except ProviderError:
+                except ProviderError as exc:
+                    # A provider that fails keeps its own status. It is
+                    # never reported as an answer with no data.
                     found.append(None)
+                    if failure is None:
+                        failure = exc
+            if failure is not None:
+                return ProviderResult(
+                    provider=provider.name,
+                    status=failure.status,
+                    channel=provider.active_channel(),
+                    data=found,
+                    error="{0} could not find every place: {1}".format(
+                        provider.display_name, failure.message
+                    ),
+                )
             return found
 
         results = _call_providers(settings, providers, "geocode", action)
 
-        # The first provider that answered gives the points of the
-        # addresses. The other answers are still shown in the status line.
-        for name in providers:
-            result = results.get(name)
-            if result is None or not result.is_ok:
-                continue
-            found = dict(zip(needed, result.data))
-            from_points = [
-                found.get(text, point) for text, point in zip(from_texts, from_points)
-            ]
-            to_points = [
-                found.get(text, point) for text, point in zip(to_texts, to_points)
-            ]
-            break
+        # Every address is taken from a provider that answered with a point.
+        # The providers are tried in turn, so a rate limited provider does
+        # not stop the others. The answers of the other providers are still
+        # shown in the status line.
+        for text in needed:
+            for name in providers:
+                result = results.get(name)
+                if result is None:
+                    continue
+                points = result.data if isinstance(result.data, list) else []
+                point = dict(zip(needed, points)).get(text)
+                if point is not None:
+                    resolved[text] = point
+                    break
+
+        from_points = [
+            resolved.get(text, point) for text, point in zip(from_texts, from_points)
+        ]
+        to_points = [
+            resolved.get(text, point) for text, point in zip(to_texts, to_points)
+        ]
 
     rows: List[Dict[str, Any]] = []
     for origin_text, origin in zip(from_texts, from_points):
@@ -844,29 +947,57 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         "results": rows,
     }
 
+    missing = [text for text in needed if text not in resolved]
+    if missing:
+        return _matrix_failed(args, rows, columns, payload, results, missing)
+
     fmt = _format_of(args)
     if fmt == "table":
         if results:
-            print(render_status_line(results))
+            _print_status(args, results)
             print("")
         print(render_table(rows, columns, payload["title"]))
-        return _exit_code(results) if results else 0
+        # Every place was found, so the matrix is complete.
+        return 0
 
     if results:
-        return _finish(args, rows, columns, payload, results)
+        return _finish(args, rows, columns, payload, results, exit_code=0)
 
     # No address was given, so no provider was called.
     print(render_result(rows, columns, payload, fmt))
     return 0
 
 
+def _matrix_failed(
+    args: argparse.Namespace,
+    rows: List[Dict[str, Any]],
+    columns: Sequence[str],
+    payload: Dict[str, Any],
+    results: Dict[str, ProviderResult],
+    missing: Sequence[str],
+) -> int:
+    """Say that no provider could find the places, and stop with the code 1."""
+    message = "No provider could find these places: {0}".format(", ".join(missing))
+
+    fmt = _format_of(args)
+    if fmt == "table":
+        _print_status(args, results)
+        print("")
+        print(message)
+        return 1
+
+    print(render_status_line(results), file=sys.stderr)
+    print(message, file=sys.stderr)
+    print(render_result(rows, columns, payload, fmt))
+    return 1
+
 
 def _cmd_compare(args: argparse.Namespace) -> int:
     """Run the compare command."""
     settings = Settings(args)
     providers = _selected_providers(args)
-    keyword = args.keyword
-    city = args.city
+    keyword = _text_of(args.keyword, "keyword")
+    city = _text_of(args.city, "city") if args.city is not None else None
     limit = _limit_of(args)
     near = _point_of(args.near, "the near point") if args.near else None
     radius = args.radius
@@ -929,13 +1060,69 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
     fmt = _format_of(args)
     if fmt == "table":
-        print(render_status_line(results))
+        _print_status(args, results)
         print("")
         print(render_table(rows, columns, "Places"))
         _print_comparison(comparison)
         return _exit_code(results)
 
+    if fmt == "csv":
+        # The CSV holds the places, then the clusters, then the consensus.
+        csv_columns = list(columns) + ["members", "spread_max_m"]
+        csv_rows = _compare_csv_rows(rows, comparison, near)
+        print(render_status_line(results), file=sys.stderr)
+        if getattr(args, "verbose", False):
+            print(render_verbose_details(results), file=sys.stderr)
+        print(render_csv(csv_rows, csv_columns))
+        return _exit_code(results)
+
     return _finish(args, rows, columns, payload, results)
+
+
+def _compare_csv_rows(
+    rows: List[Dict[str, Any]],
+    comparison: Dict[str, Any],
+    near: Optional[Coord],
+) -> List[Dict[str, Any]]:
+    """Return the places, the clusters and the consensus as rows for the CSV.
+
+    A row that holds [places], [clusters] or [consensus] marks the section
+    that comes after it. The cluster rows use the same columns as the
+    place rows: the provider column holds the providers of the cluster,
+    the point columns hold the centre of the cluster and the two extra
+    columns hold the number of places and the largest distance.
+    """
+    out: List[Dict[str, Any]] = [{"provider": "[places]"}]
+    for row in rows:
+        out.append(dict(row))
+
+    def cluster_row(cluster: Dict[str, Any]) -> Dict[str, Any]:
+        """Return one cluster as a row of the CSV."""
+        centre = cluster.get("centre") or {}
+        row: Dict[str, Any] = {
+            "provider": ", ".join(cluster.get("providers") or []),
+            "name": cluster.get("name") or "",
+            "address": "",
+            "lng": round(float(centre.get("lng") or 0.0), 6),
+            "lat": round(float(centre.get("lat") or 0.0), 6),
+            "members": len(cluster.get("members") or []),
+            "spread_max_m": round(float(cluster.get("spread_max_m") or 0.0), 1),
+        }
+        if near is not None:
+            row["distance_m"] = round(
+                haversine_m(row["lng"], row["lat"], near[0], near[1]), 1
+            )
+        return row
+
+    out.append({"provider": "[clusters]"})
+    for cluster in comparison.get("clusters") or []:
+        out.append(cluster_row(cluster))
+
+    out.append({"provider": "[consensus]"})
+    for cluster in comparison.get("consensus") or []:
+        out.append(cluster_row(cluster))
+
+    return out
 
 
 def _print_comparison(comparison: Dict[str, Any]) -> None:
@@ -1038,7 +1225,7 @@ def _cmd_district(args: argparse.Namespace) -> int:
     """Run the district command."""
     settings = Settings(args)
     providers = _selected_providers(args)
-    keyword = args.keyword
+    keyword = _text_of(args.keyword, "keyword")
 
     def action(provider: Provider) -> List[Dict[str, Any]]:
         return provider.district(keyword)
@@ -1093,7 +1280,7 @@ def _flatten_districts(provider: str, node: Any, depth: int = 0) -> List[Dict[st
 def _cmd_weather(args: argparse.Namespace) -> int:
     """Run the weather command."""
     settings = Settings(args)
-    adcode = args.adcode
+    adcode = _text_of(args.adcode, "area code")
 
     def action(provider: Provider) -> Dict[str, Any]:
         return provider.weather(adcode)
@@ -1203,59 +1390,76 @@ def _config_path() -> str:
     return os.path.expanduser(path)
 
 
-def _read_sections(path: str) -> Dict[str, Dict[str, str]]:
-    """Return the sections of the config file.
+def _toml_value(value: Any) -> str:
+    """Return one value as a TOML value.
 
-    The values are kept as they are written in the file.
+    A string is written as a JSON string. A JSON string is a valid TOML
+    basic string, and it escapes the quotes and the backslashes of the
+    value, so the file that is written can always be read again.
     """
-    sections: Dict[str, Dict[str, str]] = {}
-    current = ""
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            lines = handle.readlines()
-    except OSError:
-        return sections
-
-    for line in lines:
-        text = line.strip()
-        if not text or text.startswith("#"):
-            continue
-        if text.startswith("[") and text.endswith("]"):
-            current = text[1:-1].strip()
-            sections.setdefault(current, {})
-            continue
-        if "=" not in text:
-            continue
-        name, _, value = text.partition("=")
-        sections.setdefault(current, {})[name.strip()] = value.strip()
-
-    return sections
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ", ".join(
+                "{0} = {1}".format(name, _toml_value(item))
+                for name, item in value.items()
+            )
+            + "}"
+        )
+    return json.dumps(str(value), ensure_ascii=False)
 
 
-def _write_sections(path: str, sections: Dict[str, Dict[str, str]]) -> None:
-    """Write the sections to the config file."""
+def _write_private_file(path: str, text: str) -> None:
+    """Write a file that only the user can read.
+
+    The config file holds the keys, so it never gets the rights of the
+    other files of the folder.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(path, 0o600)
+
+
+def _write_config_data(path: str, data: Dict[str, Any]) -> None:
+    """Write the data of the config file.
+
+    Every value is written as a TOML value, so the file that is written
+    can always be read again. The file holds the keys, so only the user
+    can read it.
+    """
     folder = os.path.dirname(path) or "."
     if folder and not os.path.isdir(folder):
         os.makedirs(folder, exist_ok=True)
 
     lines = [CONFIG_HEADER]
-    top = sections.get("", {})
-    if top:
-        for name in sorted(top):
-            lines.append("{0} = {1}".format(name, top[name]))
+
+    plain = {
+        name: value for name, value in data.items() if not isinstance(value, dict)
+    }
+    if plain:
+        for name in sorted(plain):
+            lines.append("{0} = {1}".format(name, _toml_value(plain[name])))
         lines.append("")
 
-    for name in sorted(sections):
-        if name == "":
+    for name in sorted(data):
+        block = data[name]
+        if not isinstance(block, dict):
             continue
         lines.append("[{0}]".format(name))
-        block = sections[name]
         for key in sorted(block):
-            lines.append("{0} = {1}".format(key, block[key]))
+            lines.append("{0} = {1}".format(key, _toml_value(block[key])))
         lines.append("")
 
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines).rstrip("\n") + "\n")
+    _write_private_file(path, "\n".join(lines).rstrip("\n") + "\n")
 
 
 def _cmd_config(args: argparse.Namespace) -> int:
@@ -1287,6 +1491,7 @@ def _cmd_config_show(args: argparse.Namespace) -> int:
         ("tencent_key", masked["tencent_key"] or "not set"),
         ("tencent_sk", masked["tencent_sk"] or "not set"),
         ("timeout", str(config.timeout)),
+        ("connect_timeout", str(config.connect_timeout)),
         ("retries", str(config.retries)),
         ("jobs", str(config.jobs)),
         ("cache_dir", config.cache_dir),
@@ -1308,7 +1513,11 @@ def _cmd_config_show(args: argparse.Namespace) -> int:
 
 
 def _cmd_config_set(args: argparse.Namespace) -> int:
-    """Run the config set command."""
+    """Run the config set command.
+
+    The file that is written can always be read again, and a file that
+    cannot be parsed is never overwritten.
+    """
     provider = args.provider
     key = str(args.key).strip().lower()
     if key not in CONFIG_KEYS[provider]:
@@ -1323,9 +1532,32 @@ def _cmd_config_set(args: argparse.Namespace) -> int:
         value = _read_secret()
 
     path = _config_path()
-    sections = _read_sections(path)
-    sections.setdefault(provider, {})[key] = '"{0}"'.format(value)
-    _write_sections(path, sections)
+    try:
+        data = read_config_file(path)
+    except ConfigFileError as exc:
+        print(
+            "Error: the config file {0} cannot be parsed, so it was not changed. ({1})".format(
+                path, exc
+            ),
+            file=sys.stderr,
+        )
+        return 2
+
+    section = data.get(provider)
+    if section is None:
+        section = {}
+        data[provider] = section
+    if not isinstance(section, dict):
+        print(
+            "Error: the section [{0}] in {1} is not a table, so it was not changed.".format(
+                provider, path
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    section[key] = value
+
+    _write_config_data(path, data)
 
     print("Wrote {0}.{1} to {2}.".format(provider, key, path))
     return 0
@@ -1348,7 +1580,7 @@ def _cmd_config_init(args: argparse.Namespace) -> int:
         print("{0} already exists. Nothing was changed.".format(path))
         return 0
 
-    _write_sections(path, {"": dict(CONFIG_SETTINGS)})
+    _write_config_data(path, dict(CONFIG_SETTINGS))
     print("Created {0}. Put your keys in it, or use the environment.".format(path))
     return 0
 
@@ -1369,6 +1601,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     try:
+        # The format is checked before the work starts, so a command that
+        # asks for two formats never calls a provider.
+        _format_of(args)
         return _run(args, command)
     except UsageError as exc:
         print("Error: {0}".format(exc), file=sys.stderr)

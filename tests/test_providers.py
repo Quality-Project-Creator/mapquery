@@ -563,3 +563,164 @@ def test_the_place_detail_uses_the_front_end_ak() -> None:
     assert url == "https://api.map.baidu.com/place/v2/detail"
     assert params["ak"] == BAIDU_FRONTEND_AK
     assert params["uid"] == "65e1ee886c885190f60e77ff"
+
+
+# ----------------------------------------------------------------------
+# The cycling mode
+# ----------------------------------------------------------------------
+
+
+def test_the_amap_cycling_mode_is_bicycling() -> None:
+    """Amap calls the cycling mode bicycling."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+
+    assert "bicycling" in provider.modes_for(Channel.OFFICIAL)
+    assert "cycling" not in provider.modes_for(Channel.OFFICIAL)
+    assert provider._official_route_path("bicycling") == "direction/bicycling"
+
+
+def test_the_amap_cycling_route_is_on_the_v4_route() -> None:
+    """The cycling route of Amap is only on the v4 route."""
+    provider = make_provider("amap", channel=Channel.OFFICIAL, amap_key="test-key")
+
+    url = provider._official_route_url("bicycling")
+
+    assert url == "https://restapi.amap.com/v4/direction/bicycling"
+    # The other modes stay on the v3 route.
+    assert provider._official_route_url("driving") == (
+        "https://restapi.amap.com/v3/direction/driving"
+    )
+
+
+def test_the_amap_cycling_request_goes_to_the_v4_route() -> None:
+    """The request of the cycling route uses the v4 route."""
+    calls = []
+
+    class FakeClient(HttpClient):
+        """A client that records the calls."""
+
+        @property
+        def session(self) -> Any:
+            """Return a session that is never used."""
+            return self
+
+        def get_json(self, url: str, params: Any = None, **kwargs: Any) -> Any:
+            """Record the call and give back a small route reply."""
+            calls.append(url)
+            return {
+                "status": "1",
+                "route": {"paths": [{"distance": "1000", "duration": "300"}]},
+            }
+
+    config = Config(amap_key="test-key")
+    http = FakeClient(config)
+    provider = get_provider("amap", config, http, Channel.OFFICIAL)
+
+    provider.route((116.397428, 39.908823), (116.39667, 39.90864), mode="bicycling")
+
+    assert calls[0] == "https://restapi.amap.com/v4/direction/bicycling"
+
+
+def test_the_tencent_cycling_mode_is_bicycling() -> None:
+    """Tencent calls the cycling mode bicycling."""
+    provider = make_provider("tencent")
+
+    assert "bicycling" in provider.modes_for(Channel.DIRECT)
+    assert "biking" not in provider.modes_for(Channel.DIRECT)
+
+
+def test_the_tencent_cycling_request_uses_the_bicycling_path() -> None:
+    """The request of the cycling route uses the bicycling path."""
+    calls = []
+
+    class FakeClient(HttpClient):
+        """A client that records the calls."""
+
+        @property
+        def session(self) -> Any:
+            """Return a session that is never used."""
+            return self
+
+        def get_json(self, url: str, params: Any = None, **kwargs: Any) -> Any:
+            """Record the call and give back a small route reply."""
+            calls.append(url)
+            return {
+                "status": 0,
+                "result": {"routes": [{"distance": 1000, "duration": 300}]},
+            }
+
+    config = Config()
+    http = FakeClient(config)
+    provider = get_provider("tencent", config, http, Channel.DIRECT)
+
+    provider.route((116.397428, 39.908823), (116.39667, 39.90864), mode="bicycling")
+
+    assert calls[0] == "https://apis.map.qq.com/ws/direction/v1/bicycling"
+
+
+def test_baidu_cannot_do_a_cycling_route() -> None:
+    """Baidu only has driving routes."""
+    provider = make_provider("baidu", channel=Channel.OFFICIAL, baidu_ak="test-ak")
+
+    with pytest.raises(ProviderError) as info:
+        provider.route((116.39747, 39.908823), (116.397755, 39.903182), mode="cycling")
+
+    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+
+# ----------------------------------------------------------------------
+# The error text of the provider
+# ----------------------------------------------------------------------
+
+
+def test_the_tencent_error_text_is_english() -> None:
+    """The message of Tencent is not shown in the English error text."""
+    provider = make_provider("tencent")
+    body = {"status": 121, "message": "错误的请求路径"}
+
+    with pytest.raises(ProviderError) as info:
+        provider.parse_route(body, (116.39747, 39.908823), (116.397755, 39.903182))
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert "错误" not in info.value.message
+    assert info.value.message == "Tencent answered with an error"
+    # The message of the provider stays in the raw reply.
+    assert info.value.raw["message"] == "错误的请求路径"
+
+
+def test_the_amap_error_text_is_english() -> None:
+    """The message of Amap is not shown in the English error text."""
+    provider = make_provider("amap")
+    body = {"status": "0", "info": "请求参数错误", "infocode": "10001"}
+
+    with pytest.raises(ProviderError) as info:
+        provider.parse_geocode(body)
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert "错误" not in info.value.message
+    assert info.value.message == "Amap answered with an error"
+    assert info.value.raw["info"] == "请求参数错误"
+
+
+def test_the_baidu_error_text_is_english() -> None:
+    """The message of Baidu is not shown in the English error text."""
+    provider = make_provider("baidu")
+    body = {"status": 2, "message": "参数错误"}
+
+    with pytest.raises(ProviderError) as info:
+        provider._check_official(body)
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert "错误" not in info.value.message
+    assert info.value.message == "Baidu answered with an error"
+    assert info.value.raw["message"] == "参数错误"
+
+
+def test_the_recorded_bodies_hold_no_full_key() -> None:
+    """The recorded replies do not hold a full front-end key."""
+    from mapquery.providers.direct_keys import AMAP_FRONTEND_KEY
+
+    text = load_fixture_text("amap_search.json")
+
+    assert AMAP_FRONTEND_KEY not in text
+    assert "MASKED" in text

@@ -135,7 +135,11 @@ def status_detail(result: ProviderResult) -> str:
     status = result.status
 
     if status == ProviderStatus.OK:
-        return "{0}, {1} ms".format(result.channel, result.elapsed_ms)
+        parts = [str(result.channel)]
+        if result.cached:
+            parts.append("cached")
+        parts.append("{0} ms".format(result.elapsed_ms))
+        return ", ".join(parts)
     if status == ProviderStatus.NOT_CONFIGURED:
         return "no {0}".format(PROVIDER_KEY_ENV.get(result.provider, "API key"))
     if status == ProviderStatus.NOT_SUPPORTED:
@@ -155,13 +159,39 @@ def render_status_line(results: Dict[str, ProviderResult]) -> str:
         baidu: ok (direct, 142 ms) | amap: not_configured (no AMAP_API_KEY)
 
     A provider that is rate limited is not the same as a provider with no
-    results, so the status is always spelled out.
+    results, so the status is always spelled out. An answer that came from
+    the cache says so.
     """
     parts: List[str] = []
     for name in results:
         result = results[name]
         parts.append("{0}: {1} ({2})".format(name, result.status, status_detail(result)))
     return " | ".join(parts)
+
+
+def render_verbose_details(results: Dict[str, ProviderResult]) -> str:
+    """Return the extra lines of the verbose mode.
+
+    Every provider gets one line. It holds the channel, the time, the
+    number of attempts, the place the answer came from and the quota
+    headers of the answer, when there are any.
+    """
+    lines: List[str] = []
+    for name in results:
+        result = results[name]
+        line = "{0}: channel {1}, {2} ms, {3} attempt(s)".format(
+            name, result.channel, result.elapsed_ms, result.attempts
+        )
+        if result.cached:
+            line += ", from the cache"
+        else:
+            line += ", from the network"
+        if result.quota:
+            line += ", quota " + ", ".join(
+                "{0}={1}".format(key, result.quota[key]) for key in sorted(result.quota)
+            )
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def render_status_payload(results: Dict[str, ProviderResult]) -> Dict[str, Any]:
@@ -174,6 +204,8 @@ def render_status_payload(results: Dict[str, ProviderResult]) -> Dict[str, Any]:
             "channel": str(result.channel),
             "elapsed_ms": result.elapsed_ms,
             "attempts": result.attempts,
+            "cached": result.cached,
+            "quota": result.quota or {},
             "detail": status_detail(result),
             "error": result.error,
         }

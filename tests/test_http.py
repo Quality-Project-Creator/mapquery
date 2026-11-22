@@ -15,7 +15,7 @@ from mapquery.http import (
     is_rate_limited,
     safe_url,
 )
-from mapquery.models import ProviderStatus
+from mapquery.models import ProviderError, ProviderStatus
 
 
 class FakeResponse:
@@ -45,7 +45,7 @@ class FakeSession:
 
     def get(self, url: str, params: Any = None, headers: Any = None, timeout: Any = None) -> FakeResponse:
         """Return the next prepared answer."""
-        self.calls.append({"url": url, "params": params})
+        self.calls.append({"url": url, "params": params, "timeout": timeout})
         if not self.responses:
             raise AssertionError("no answer left")
         return self.responses.pop(0)
@@ -261,3 +261,149 @@ def test_a_failure_of_the_provider_is_not_cached(tmp_path) -> None:
     client.get_json("https://example.com/x")
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_baidu_web_failure_body_is_not_cached(tmp_path) -> None:
+    """The body of the Baidu web route with result.error is not kept.
+
+    The web route has no top level status. Its failure marker is
+    result.error, so such a body must not be replayed later as a good
+    answer with no rows.
+    """
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client(
+        [
+            FakeResponse(
+                200,
+                {"content": None, "result": {"error": -1}, "message": "internal error"},
+            )
+        ]
+    )
+    client.cache = cache
+
+    client.get_json("https://example.com/x")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_result_error_of_zero_is_a_good_body() -> None:
+    """A web route answer without an error is worth keeping."""
+    assert is_good_body({"content": [], "result": {"error": 0}}) is True
+    assert is_good_body({"content": None, "result": {"error": -1}}) is False
+    assert is_good_body({"result": {"type": 35, "wd": "天安门"}}) is True
+
+
+def test_the_client_remembers_the_attempts_and_the_cache(tmp_path) -> None:
+    """The facts of the request are kept for the result of the provider."""
+    from mapquery.cache import Cache
+
+    cache = Cache(cache_dir=str(tmp_path), ttl=60.0)
+    client = _client([FakeResponse(200, {"status": 0, "data": []})])
+    client.cache = cache
+
+    client.get_json("https://example.com/x", provider="baidu")
+    state = client.state_for("baidu")
+    assert state["attempts"] == 1
+    assert state["cached"] is False
+
+    # The second answer comes from the cache.
+    client.get_json("https://example.com/x", provider="baidu")
+    state = client.state_for("baidu")
+    assert state["cached"] is True
+    assert len(client.fake.calls) == 1
+
+
+def test_the_quota_headers_are_kept(tmp_path) -> None:
+    """The quota headers of the answer are kept for the result."""
+    client = _client(
+        [FakeResponse(200, {"status": 0}, headers={"current_qps": "3", "limit_qps": "5"})]
+    )
+
+    client.get_json("https://example.com/x", provider="tencent")
+
+    assert client.state_for("tencent")["quota"]["current_qps"] == "3"
+
+
+def test_the_quota_of_the_tencent_header_is_read() -> None:
+    """Tencent sends the whole quota in one header."""
+    client = _client(
+        [
+            FakeResponse(
+                200,
+                {"status": 0},
+                headers={"X-Limit": "current_qps=3; limit_qps=500; current_pv=98974"},
+            )
+        ]
+    )
+
+    client.get_json("https://example.com/x", provider="tencent")
+
+    quota = client.state_for("tencent")["quota"]
+    assert quota["current_qps"] == "3"
+    assert quota["limit_qps"] == "500"
+    assert quota["current_pv"] == "98974"
+
+
+def test_a_lost_connection_is_retried() -> None:
+    """A connection error is tried again, the same way a timeout is."""
+    import requests
+
+    class BrokenSession(FakeSession):
+        """A session whose first call breaks."""
+
+        def get(self, url: str, params: Any = None, headers: Any = None, timeout: Any = None) -> FakeResponse:
+            """Break once and then answer."""
+            self.calls.append({"url": url, "params": params, "timeout": timeout})
+            if len(self.calls) == 1:
+                raise requests.ConnectionError("the connection broke")
+            return self.responses.pop(0)
+
+    client = FakeClient([FakeResponse(200, {"status": 0})], config=Config(retries=2))
+    client.fake = BrokenSession([FakeResponse(200, {"status": 0})])
+
+    data = client.get_json("https://example.com/x")
+
+    assert data == {"status": 0}
+    assert len(client.fake.calls) == 2
+
+
+def test_a_lost_connection_that_keeps_coming_is_reported() -> None:
+    """A connection that never comes back is an error."""
+    import requests
+
+    class BrokenSession(FakeSession):
+        """A session that always breaks."""
+
+        def get(self, url: str, params: Any = None, headers: Any = None, timeout: Any = None) -> FakeResponse:
+            """Break every time."""
+            self.calls.append({"url": url, "params": params, "timeout": timeout})
+            raise requests.ConnectionError("the connection broke")
+
+    client = FakeClient([], config=Config(retries=2))
+    client.fake = BrokenSession([])
+
+    with pytest.raises(ProviderError) as info:
+        client.get_json("https://example.com/x")
+
+    assert info.value.status == ProviderStatus.ERROR
+    assert len(client.fake.calls) == 3
+
+
+def test_the_request_has_a_connect_and_a_read_timeout() -> None:
+    """The plan asks for a short connect timeout and a longer read timeout."""
+    client = _client([FakeResponse(200, {"status": 0})])
+
+    client.get_json("https://example.com/x")
+
+    assert client.fake.calls[0]["timeout"] == (3.1, 10.0)
+
+
+def test_the_connect_timeout_can_be_changed() -> None:
+    """The connect timeout is a setting of the config."""
+    client = FakeClient([FakeResponse(200, {"status": 0})], config=Config(connect_timeout=1.5))
+
+    client.get_json("https://example.com/x")
+
+    assert client.fake.calls[0]["timeout"] == (1.5, 10.0)

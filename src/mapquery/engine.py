@@ -6,7 +6,7 @@ stops the others, and the results always come back in the input order.
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 import requests
 
@@ -15,6 +15,9 @@ from .models import Channel, ProviderError, ProviderResult, ProviderStatus
 
 # A named job. The name is the provider name.
 TaskMap = Dict[str, Callable[[], Any]]
+
+# The channel of every provider, by name.
+ChannelMap = Dict[str, Channel]
 
 
 def status_for_error(exc: BaseException) -> ProviderStatus:
@@ -28,8 +31,17 @@ def status_for_error(exc: BaseException) -> ProviderStatus:
     return ProviderStatus.ERROR
 
 
-def _run_one(name: str, task: Callable[[], Any]) -> ProviderResult:
-    """Run one task and turn the outcome into a ProviderResult."""
+def _run_one(
+    name: str,
+    task: Callable[[], Any],
+    channel: Channel = Channel.DIRECT,
+) -> ProviderResult:
+    """Run one task and turn the outcome into a ProviderResult.
+
+    The channel is the one that the provider really uses. A failure keeps
+    it too, so the status line never says "direct" for a provider that
+    answered on its official channel.
+    """
     started = time.monotonic()
     try:
         value = task()
@@ -39,7 +51,7 @@ def _run_one(name: str, task: Callable[[], Any]) -> ProviderResult:
         return ProviderResult(
             provider=name,
             status=status_for_error(exc),
-            channel=Channel.DIRECT,
+            channel=channel,
             data=None,
             error=message,
             elapsed_ms=elapsed_ms,
@@ -60,18 +72,23 @@ def _run_one(name: str, task: Callable[[], Any]) -> ProviderResult:
     return ProviderResult(
         provider=name,
         status=ProviderStatus.OK,
-        channel=Channel.DIRECT,
+        channel=channel,
         data=value,
         elapsed_ms=elapsed_ms,
         attempts=1,
     )
 
 
-def run_many(tasks: TaskMap, jobs: int = 8) -> Dict[str, ProviderResult]:
+def run_many(
+    tasks: TaskMap,
+    jobs: int = 8,
+    channels: Optional[ChannelMap] = None,
+) -> Dict[str, ProviderResult]:
     """Run every task in a thread pool.
 
     The returned dict keeps the order of the input dict, never the order
-    in which the tasks finished.
+    in which the tasks finished. The channels tell which channel every
+    provider uses, so a result carries the channel that was really used.
     """
     results: Dict[str, ProviderResult] = {}
     if not tasks:
@@ -79,9 +96,15 @@ def run_many(tasks: TaskMap, jobs: int = 8) -> Dict[str, ProviderResult]:
 
     names = list(tasks.keys())
     workers = max(1, min(int(jobs), len(names)))
+    channel_map: ChannelMap = channels or {}
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {name: pool.submit(_run_one, name, tasks[name]) for name in names}
+        futures = {
+            name: pool.submit(
+                _run_one, name, tasks[name], channel_map.get(name, Channel.DIRECT)
+            )
+            for name in names
+        }
         for name in names:
             future = futures[name]
             try:
@@ -90,7 +113,7 @@ def run_many(tasks: TaskMap, jobs: int = 8) -> Dict[str, ProviderResult]:
                 results[name] = ProviderResult(
                     provider=name,
                     status=status_for_error(exc),
-                    channel=Channel.DIRECT,
+                    channel=channel_map.get(name, Channel.DIRECT),
                     error=str(exc) or type(exc).__name__,
                 )
 
