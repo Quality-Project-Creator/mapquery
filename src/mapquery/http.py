@@ -106,9 +106,19 @@ def is_good_body(body: Any) -> bool:
     The web route of Baidu has no top level status. Its failure marker is
     result.error, so a body with a non zero error inside result is a
     failure too.
+
+    A body that is not an object at all, such as the HTML page that the
+    proxy of Amap answers with, holds no data and is never kept.
+
+    The risk control page of Amap is an object, but it carries the marker
+    rgv587_flag and no map data, so it is not kept either.
     """
     if not isinstance(body, dict):
-        return True
+        return False
+
+    if "rgv587_flag" in body:
+        # This is the risk control reply of Amap. It holds no map data.
+        return False
 
     if _result_error_is_failure(body):
         return False

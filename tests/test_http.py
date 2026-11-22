@@ -231,7 +231,9 @@ def test_a_good_body_is_recognised() -> None:
     assert is_good_body({"results": []}) is True
     assert is_good_body({"status": 240}) is False
     assert is_good_body({"status": "0"}) is False
-    assert is_good_body("not a dict") is True
+    # A body that is not an object holds no map data, such as the HTML page
+    # that the proxy of Amap answers with. It must not be kept.
+    assert is_good_body("not a dict") is False
 
 
 def test_the_v4_rate_limit_codes_are_found() -> None:
@@ -559,3 +561,19 @@ def test_the_connect_timeout_can_be_changed() -> None:
     client.get_json("https://example.com/x")
 
     assert client.fake.calls[0]["timeout"] == (1.5, 10.0)
+
+
+def test_a_body_that_holds_no_map_data_is_never_kept_in_the_cache() -> None:
+    """The pages of a blocked route hold no data, so they are not kept."""
+    from mapquery.http import is_good_body
+
+    # The 403 page of the Amap proxy is not even an object.
+    assert is_good_body("<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">") is False
+    assert is_good_body(None) is False
+    assert is_good_body([1, 2, 3]) is False
+
+    # The risk control page of Amap is an object but holds no map data.
+    assert is_good_body({"rgv587_flag": "sm", "url": "https://id.amap.com/"}) is False
+
+    # The web route of Baidu has no status and holds real data, it is kept.
+    assert is_good_body({"content": [{"name": "a place"}], "result": {}}) is True
