@@ -399,6 +399,7 @@ feat: add the detail command
 test: add the fixtures of the pages and the tests of the details
 docs: tell about the details of a place
 chore: release v0.1.0
+docs: say that the opening hours are read from the text of the provider
 ```
 
 The search of Amap without a key is part of the commit of the page readers, because it uses

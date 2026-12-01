@@ -664,6 +664,11 @@ place is open right now.
 A place whose hours cannot be read gets `null` for `open_now`, never
 `false`. The tool does not call a place closed when it does not know.
 
+The tool reads the times that are in the text, and it does not keep a
+calendar. A place that closes on one day of the week, such as
+"09:00-21:00, closed on Mondays", is read as its hours. The text of
+the provider is the only source.
+
 ---
 
 ## Limits and honesty
