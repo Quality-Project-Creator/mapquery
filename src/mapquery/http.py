@@ -10,7 +10,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -60,6 +60,22 @@ JITTER = 0.25
 
 # The longest wait we take from a Retry-After header, in seconds.
 MAX_RETRY_DELAY = 60.0
+
+# The markers of a risk control page. A page that holds one of them is
+# not the answer of the provider, it is the answer of the risk control of
+# the provider. The tool says so instead of reading an empty page.
+BLOCK_MARKERS = (
+    "FAIL_SYS_USER_VALIDATE",
+    "rgv587_flag",
+    "x5sec",
+    "punish",
+    "验证码",
+)
+
+# The head of the answer is the part that is read for the markers. A
+# marker further down the page belongs to the content of the page, such
+# as the text of a review, and not to the risk control.
+BLOCK_MARKER_LIMIT = 50000
 
 
 def is_rate_limited(body: Any) -> bool:
@@ -202,6 +218,83 @@ def _result_error_is_failure(body: Dict[str, Any]) -> bool:
         return True
 
 
+# The channels of the cache. The data routes and the pages of the
+# providers are kept apart, so a page never hides a data route.
+HTTP_CHANNEL = "http"
+PAGE_CHANNEL = "page"
+
+
+class _RateLimited(Exception):
+    """The answer says that the provider is rate limiting. Try again."""
+
+
+def is_blocked_page(text: str) -> bool:
+    """Return True when the text is the risk control of the provider.
+
+    The risk control of a provider answers with a page that looks like
+    the page of the provider, but that holds no place. The tool says that
+    the request was blocked instead of reading an empty page.
+    """
+    if not isinstance(text, str) or not text:
+        return False
+    head = text[:BLOCK_MARKER_LIMIT]
+    return any(marker in head for marker in BLOCK_MARKERS)
+
+
+def is_good_page(text: str) -> bool:
+    """Return True when the text is worth keeping in the cache."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return not is_blocked_page(text)
+
+
+def _page_text(response: Any) -> str:
+    """Return the body of the answer as text.
+
+    The pages of the providers are UTF-8. A server that does not name
+    the encoding of the body gets the encoding that the body looks like.
+    """
+    content = getattr(response, "content", None)
+    if content is None:
+        return str(getattr(response, "text", "") or "")
+    encoding = getattr(response, "encoding", None) or ""
+    if not encoding or encoding.lower() in ("iso-8859-1", "latin-1"):
+        encoding = getattr(response, "apparent_encoding", None) or "utf-8"
+    try:
+        return bytes(content).decode(encoding, errors="replace")
+    except (LookupError, TypeError):
+        return bytes(content).decode("utf-8", errors="replace")
+
+
+def _read_json(response: Any, url: str) -> Any:
+    """Return the JSON body of the answer."""
+    try:
+        data = response.json()
+    except ValueError:
+        raise ProviderHTTPError(
+            "the answer was not JSON for {0}".format(safe_url(url)),
+            status_code=getattr(response, "status_code", 0),
+        ) from None
+    if is_rate_limited(data):
+        raise _RateLimited()
+    return data
+
+
+def _read_text(response: Any, url: str) -> str:
+    """Return the text of the answer.
+
+    A page that is the risk control of the provider is reported as
+    blocked. The tool never reads it as if it were an answer.
+    """
+    text = _page_text(response)
+    if is_blocked_page(text):
+        raise ProviderError(
+            "the provider blocked the request for {0}".format(safe_url(url)),
+            ProviderStatus.BLOCKED,
+        )
+    return text
+
+
 def safe_url(url: str) -> str:
     """Return the URL without the query string. Keeps secrets out of messages."""
     parts = urlsplit(url)
@@ -247,6 +340,20 @@ class JsonResponse:
 
     data: Any = None
     status_code: int = 0
+    url: str = ""
+    quota: Dict[str, Any] = field(default_factory=dict)
+    elapsed_ms: int = 0
+    attempts: int = 0
+    cached: bool = False
+
+
+@dataclass
+class TextResponse:
+    """One answer that is text, such as the page of a provider."""
+
+    text: str = ""
+    status_code: int = 0
+    url: str = ""
     quota: Dict[str, Any] = field(default_factory=dict)
     elapsed_ms: int = 0
     attempts: int = 0
@@ -384,6 +491,84 @@ class HttpClient:
         The extra headers are sent with the request. They are used for the
         headers a provider asks for, such as the Origin header of Amap.
         """
+        payload, facts = self._request(
+            url,
+            params,
+            referer,
+            timeout,
+            provider,
+            headers,
+            HTTP_CHANNEL,
+            _read_json,
+            is_good_body,
+        )
+        return JsonResponse(
+            data=payload,
+            status_code=facts["status_code"],
+            url=facts["url"],
+            quota=facts["quota"],
+            elapsed_ms=facts["elapsed_ms"],
+            attempts=facts["attempts"],
+            cached=facts["cached"],
+        )
+
+    def request_text(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        referer: Optional[str] = None,
+        timeout: Optional[float] = None,
+        provider: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> TextResponse:
+        """Fetch a URL and return the text of the answer.
+
+        It is the same as request_json, but the answer is text and not
+        JSON. The pages of the providers are read with it.
+
+        A page that is the risk control of the provider is reported as
+        blocked. It is never read as if it were an answer.
+        """
+        payload, facts = self._request(
+            url,
+            params,
+            referer,
+            timeout,
+            provider,
+            headers,
+            PAGE_CHANNEL,
+            _read_text,
+            is_good_page,
+        )
+        return TextResponse(
+            text=payload,
+            status_code=facts["status_code"],
+            url=facts["url"],
+            quota=facts["quota"],
+            elapsed_ms=facts["elapsed_ms"],
+            attempts=facts["attempts"],
+            cached=facts["cached"],
+        )
+
+    def _request(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]],
+        referer: Optional[str],
+        timeout: Optional[float],
+        provider: Optional[str],
+        headers: Optional[Dict[str, str]],
+        channel: str,
+        read: Callable[[Any, str], Any],
+        keep: Callable[[Any], bool],
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Do one request with the retries and return the answer and the facts.
+
+        The read function turns the answer of the server into the payload.
+        The keep function says whether the payload is worth keeping in the
+        cache. A payload that holds a failure of the provider is never
+        kept, so a bad minute does not poison the cache.
+        """
         attempts = max(1, self.config.retries + 1)
         read_timeout = timeout if timeout is not None else self.timeout
         # The plan asks for a short connect timeout and a longer read
@@ -402,17 +587,17 @@ class HttpClient:
         cached = False
         try:
             for attempt in range(1, attempts + 1):
-                cached_body = self._from_cache(url, params, provider)
+                cached_body = self._from_cache(url, params, provider, channel)
                 if cached_body is not None:
                     cached = True
-                    return JsonResponse(
-                        data=cached_body,
-                        status_code=200,
-                        quota={},
-                        elapsed_ms=int((time.monotonic() - started) * 1000),
-                        attempts=http_attempts,
-                        cached=True,
-                    )
+                    return cached_body, {
+                        "status_code": 200,
+                        "url": url,
+                        "quota": {},
+                        "elapsed_ms": int((time.monotonic() - started) * 1000),
+                        "attempts": http_attempts,
+                        "cached": True,
+                    }
 
                 if provider:
                     self.limiter(provider).acquire()
@@ -479,14 +664,8 @@ class HttpClient:
                     )
 
                 try:
-                    data = response.json()
-                except ValueError:
-                    raise ProviderHTTPError(
-                        "the answer was not JSON for {0}".format(safe_url(url)),
-                        status_code=status_code,
-                    )
-
-                if is_rate_limited(data):
+                    payload = read(response, url)
+                except _RateLimited:
                     if attempt < attempts:
                         time.sleep(self._retry_delay(response, attempt))
                         continue
@@ -496,15 +675,16 @@ class HttpClient:
 
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 quota = _quota_from(response)
-                self._to_cache(url, params, provider, data)
-                return JsonResponse(
-                    data=data,
-                    status_code=status_code,
-                    quota=quota,
-                    elapsed_ms=elapsed_ms,
-                    attempts=http_attempts,
-                    cached=False,
-                )
+                if keep(payload):
+                    self._to_cache(url, params, provider, channel, payload)
+                return payload, {
+                    "status_code": status_code,
+                    "url": url,
+                    "quota": quota,
+                    "elapsed_ms": elapsed_ms,
+                    "attempts": http_attempts,
+                    "cached": False,
+                }
         finally:
             self._remember(provider, http_attempts, quota, cached)
 
@@ -515,11 +695,12 @@ class HttpClient:
         url: str,
         params: Optional[Dict[str, Any]],
         provider: Optional[str],
+        channel: str = HTTP_CHANNEL,
     ) -> Optional[Any]:
         """Return the cached answer of a request. Return None when there is none."""
         if self.cache is None or not self.cache.enabled:
             return None
-        key = cache_key(provider or "", "http", url, dict(params or {}))
+        key = cache_key(provider or "", channel, url, dict(params or {}))
         return self.cache.get(key)
 
     def _to_cache(
@@ -527,6 +708,7 @@ class HttpClient:
         url: str,
         params: Optional[Dict[str, Any]],
         provider: Optional[str],
+        channel: str,
         data: Any,
     ) -> None:
         """Store the answer of a request in the cache.
@@ -536,9 +718,7 @@ class HttpClient:
         """
         if self.cache is None or not self.cache.enabled:
             return
-        if not is_good_body(data):
-            return
-        key = cache_key(provider or "", "http", url, dict(params or {}))
+        key = cache_key(provider or "", channel, url, dict(params or {}))
         self.cache.set(key, data)
 
     def _backoff(self, attempt: int) -> float:
