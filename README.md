@@ -666,6 +666,14 @@ closed today.
 A text that names the days is the schedule of a week, so a day that it
 does not name is a day that the place is closed.
 
+A text can hold a period as well, such as
+"01/01-11/14 周二至周日 09:00-16:30开放". Such a part only counts inside
+that period. The year of the period is the year of the moment.
+
+The hours of a holiday, such as "劳动节 10:00-20:00开放", do not hold
+for an ordinary day. The tool has no holiday calendar, so it does not
+use them.
+
 A place whose hours cannot be read gets `null` for `open_now`, never
 `false`. The tool does not call a place closed when it does not know.
 
