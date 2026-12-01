@@ -23,7 +23,7 @@ if SRC not in sys.path:
 
 from mapquery.config import Config  # noqa: E402
 from mapquery.http import HttpClient  # noqa: E402
-from mapquery.models import ProviderError, ProviderStatus  # noqa: E402
+from mapquery.models import DETAIL_FIELDS, ProviderError, ProviderStatus  # noqa: E402
 from mapquery.providers import get_provider  # noqa: E402
 
 # The wait time between two calls, in seconds.
@@ -42,6 +42,12 @@ CITY = "\u5317\u4eac"
 # The two points of the route check.
 ORIGIN = (116.397428, 39.908823)
 DESTINATION = (116.39667, 39.90864)
+
+# The uids of the places of the detail checks. Every provider has its own
+# ids, so every provider gets its own place.
+BAIDU_UID = "a0e36ae1cb7d825785420e66"
+AMAP_UID = "B000A8VWES"
+TENCENT_UID = "15103389097764433256"
 
 
 def run_check(
@@ -100,6 +106,20 @@ def check_tencent_search(provider: Any) -> str:
     )
 
 
+def check_detail(provider: Any, uid: str) -> str:
+    """Read the details of one place and report how much came back."""
+    place = provider.detail(uid)
+    found = len(place.missing_fields)
+    total = len(DETAIL_FIELDS)
+    return "{0}, {1} of {2} fields found, {3} photos, {4} reviews".format(
+        place.name,
+        total - found,
+        total,
+        len(place.images),
+        len(place.review_samples),
+    )
+
+
 def main() -> int:
     """Run every check and print the result."""
     config = Config.load()
@@ -107,9 +127,12 @@ def main() -> int:
 
     checks: List[Tuple[str, str, Callable[[Any], str]]] = [
         ("baidu", "search", check_baidu_search),
+        ("baidu", "detail", lambda p: check_detail(p, BAIDU_UID)),
         ("amap", "geocode", check_amap_geocode),
         ("amap", "driving", check_amap_driving),
+        ("amap", "detail", lambda p: check_detail(p, AMAP_UID)),
         ("tencent", "search", check_tencent_search),
+        ("tencent", "detail", lambda p: check_detail(p, TENCENT_UID)),
     ]
 
     results: List[Tuple[str, str, str, str]] = []
