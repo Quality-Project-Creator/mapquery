@@ -90,6 +90,9 @@ independent routes to the same number.
 - The old `v1` WebService endpoints are retired. Do not use them.
 - Fixture files: `baidu_search.json`, `baidu_geocode.json`, `baidu_reverse.json`,
   `baidu_suggest.json`.
+- The `diPointX` and `diPointY` of the reply of `qt=inf` are **centimetres**, not metres. They are
+  a hundred times the value of the Mercator metres of `content.point`. Without that step the
+  point lands about 9000 km away, so the field is divided by 100 before the Mercator inverse.
 
 ---
 
@@ -308,11 +311,84 @@ metres, this is the first thing to look at.
 
 ---
 
+## The pages of the providers
+
+The data routes of the providers give the name, the address and the point of a place. Their
+pages give much more: the phone number, the opening hours, the rating, the photos, the
+reviews, the facilities and the places next to it.
+
+The details of one place are read from those pages. They are part of the **direct** channel:
+no key is needed and the answer is the same for every user.
+
+The pages are read with a plain HTTP request. No browser is opened and no JavaScript is run.
+
+### How the routes were found
+
+| Provider | Route | Kind | Answer |
+|---|---|---|---|
+| Baidu | `https://api.map.baidu.com/?qt=inf&ie=utf-8&oue=1&from=webmap&uid={uid}` | JSON | the request that the page of Baidu sends itself |
+| Amap | `https://www.amap.com/ssr/place/{uid}` | HTML | the page of the place, rendered on the server |
+| Tencent | `https://map.qq.com/m/detail/poi/poid={uid}` | HTML | the page of the place, rendered on the server |
+
+The uid of a place is the id that the search of the same provider gives, so the search and
+the details fit together: `mapq search` gives the uid, `mapq detail` uses it.
+
+### The Amap search of the page
+
+The POI search of Amap answers HTTP 403 on the data route, so the search of Amap needed a key
+of the user. The page of Amap has its own data request, and that one answers:
+
+| Purpose | Request |
+|---|---|
+| POI search | `https://www.amap.com/service/poiInfoPlan?keywords={kw}&city={adcode}&dir=0&pagesize={n}&pagenum=1&addr_poi_merge=false` |
+| Area code of a city | `https://www.amap.com/_AMapService/v3/config/district?keywords={city}&subdistrict=1&extensions=all&...` |
+
+The `city` of the search is an area code, such as `110000` for Beijing, and not the name of
+the city. The district route answers with the area code of a city name, so the tool asks it
+first. With that, the search of Amap works without a key of the user.
+
+The `id` of a place of that reply is the same id that the page route wants, so the places
+that the search finds can be opened with `mapq detail amap {uid}`.
+
+### Where the fields live
+
+| Provider | The fields come from |
+|---|---|
+| Baidu | `content.ext.detail_info` of the reply, with the point in `content.point` |
+| Amap | the `LocalBusiness` object of the `application/ld+json` block of the page |
+| Tencent | the elements with the class `poiDetail...` of the page |
+
+The `source_url` of a place is the page of the place in the browser, so the answer can be
+opened again by a person: `https://map.baidu.com/poi/{uid}`,
+`https://www.amap.com/ssr/place/{uid}` and `https://map.qq.com/m/detail/poi/poid={uid}`.
+
+### Samples
+
+`tools/trace_pages.py` records the four answers of this section into `tests/fixtures/`:
+
+- `amap_detail.html` — the page of the place `B000A8VWES`
+- `amap_page_search.json` — the search of the page
+- `baidu_detail.json` — the reply for the place `a0e36ae1cb7d825785420e66`
+- `tencent_detail.html` — the page of the place `15103389097764433256`
+
+### Notes
+
+- The structure of a page changes without a warning. When the fields cannot be read, the
+  tool says `parse_error` and it does not invent a result.
+- A page that holds no place gives `not_found`. A page that is the risk control of the
+  provider gives `blocked`.
+- The `&` of the links of the page of Tencent is only `&amp;` when it is escaped. A full
+  HTML unescape would turn `&centerX` into a wrong text, because `&cent` is an old HTML
+  entity. The tool replaces `&amp;` by hand and unescapes the rest of the text.
+
+---
+
 ## Reproducing the trace
 
-`tools/trace_sources.py` calls every route in this document once and writes the
-replies into `tests/fixtures/`. It sleeps between the calls on purpose: the shared
-keys belong to live websites, and hammering them would break the tool for everyone.
+`tools/trace_sources.py` calls every data route in this document once and writes the
+replies into `tests/fixtures/`. `tools/trace_pages.py` does the same for the pages of the
+providers. Both sleep between the calls on purpose: the shared keys belong to live
+websites, and hammering them would break the tool for everyone.
 
 `tools/smoke.py` calls every provider once and prints one status line for each of
 them, without writing anything.

@@ -1,13 +1,13 @@
-# mapquery — Plan (v0.0.1)
+# mapquery — Plan (v0.1.0)
 
 A command-line tool that queries **Baidu Maps**, **Amap (Gaode)** and **Tencent Maps** at the
 same time, converts the three different answers into one common shape, and shows them side by side.
 
-- Version: `0.0.1`
+- Version: `0.1.0`
 - Language: Python 3.9+
 - Interface language: English only (simple English, short sentences)
 - Package: `mapquery` · CLI command: `mapq`
-- Repo root: `/workspace/mapquery` (git repository, tagged `v0.0.1`)
+- Repo root: `/workspace/mapquery` (git repository, tagged `v0.1.0`)
 
 ---
 
@@ -22,8 +22,13 @@ the same question, the answers do not line up and the numbers are not comparable
 2. Normalise every answer into one small set of common data classes.
 3. Put every answer on the same coordinate system before comparing them.
 
-**No browser, no Web UI automation, no HTML scraping.** Only direct calls to the providers' own
-data endpoints.
+Since v0.1.0 the tool also reads **the page of one place**, so that the answer holds the
+fields that a data route does not give: the phone number, the opening hours, the rating, the
+photos, the reviews, the facilities and the places next to it. The page is read with a plain
+HTTP request. No browser is opened and no JavaScript is run.
+
+**No browser, no Web UI automation.** Only direct calls to the providers' own data endpoints,
+and — since v0.1.0 — to the pages of the providers, which are read with a plain HTTP request.
 
 ---
 
@@ -48,10 +53,13 @@ has no results. See the status table in section 4.
 
 | Decision | Choice | Why |
 |---|---|---|
-| Data access | Direct HTTP calls to provider data endpoints | Stable, fast, no browser, no HTML parsing. |
+| Data access | Direct HTTP calls to provider data endpoints and to the page of a place | Stable, fast, no browser, no JavaScript. |
+| One place in depth | The page of the provider, read as text | A data route cannot answer "is it open now" or "what does it cost". |
+| A place that is not found | `not_found`, and never a made up answer | The tool does not invent a result. |
 | Concurrency | `ThreadPoolExecutor` + one rate limiter per provider | HTTP is I/O bound. Threads are enough. |
 | Coordinates | Convert locally with plain math | Deterministic, no quota, works offline, same answer every run. |
 | Answers | One common data model per feature | Makes comparison possible. Each provider keeps its raw reply too. |
+| The details of a place | One model, `PlaceDetail`, for all three providers | The fields of a page differ per provider, the shape of the answer does not. |
 | Secrets | Environment variables, optional config file | Never in the repo. `.env` is git-ignored. |
 | Errors | One provider failing never stops the others | A partial answer is still useful. |
 | Dependencies | `requests`, `rich`; `pytest` for tests | Small, boring, easy to review. |
@@ -84,7 +92,12 @@ Local transforms (closed form, no API call):
 
 A provider answer is always one of these, and the CLI prints it:
 
-`ok` · `rate_limited` · `not_configured` · `not_supported` · `error` · `timeout`
+`ok` · `rate_limited` · `not_configured` · `not_supported` · `error` · `timeout` ·
+`blocked` · `not_found` · `parse_error`
+
+The last three came with the details of a place. A page that is the risk control of the
+provider is `blocked`. A page that holds no place is `not_found`. A page whose structure
+changed, so that the fields cannot be read, is `parse_error`.
 
 A provider that is rate limited is **not** the same as a provider that returned nothing. The tool
 keeps them apart and shows the channel that answered (`direct` or `official`).
@@ -153,7 +166,24 @@ Base `https://apis.map.qq.com/ws/`. The front-end key is accepted by the WebServ
 
 So Tencent search is built on `suggestion`, which carries the same POI fields.
 
-### 4.4 Capability matrix for v0.0.1
+### 4.4 The pages of the providers
+
+The details of one place come from the page of the provider. The full trace is in
+`docs/DATA_SOURCES.md`.
+
+| Provider | Route | Kind |
+|---|---|---|
+| Baidu | `https://api.map.baidu.com/?qt=inf&...&uid={uid}` | JSON |
+| Amap | `https://www.amap.com/ssr/place/{uid}` | HTML, rendered on the server |
+| Tencent | `https://map.qq.com/m/detail/poi/poid={uid}` | HTML, rendered on the server |
+
+The search of Amap also came from the page of the provider, because the data route of Amap
+answers HTTP 403 on the direct channel. The page of Amap has its own data request,
+`https://www.amap.com/service/poiInfoPlan`, and it answers. The search of Amap therefore
+works without a key of the user, and the id of a place of that reply is the id that the
+page route wants, so the search and the details fit together.
+
+### 4.5 Capability matrix for v0.1.0
 
 | Feature | Baidu | Amap | Tencent |
 |---|---|---|---|
@@ -165,6 +195,7 @@ So Tencent search is built on `suggestion`, which carries the same POI fields.
 | Transit route | — | official key | direct |
 | District | — | official key | direct |
 | Weather | — | official key | — |
+| Details of one place | direct (page) | direct (page) | direct (page) |
 
 A dash means the provider does not offer that feature. The CLI prints `not_supported` — it
 never fakes a result.
@@ -190,6 +221,9 @@ mapq route <from> <to>             # route between two places
 
 mapq matrix --from "a;b" --to "c;d"   # distance matrix between many points
 
+mapq detail <provider> <uid>       # every field that the page of the provider holds
+      # the uid comes from the search of the same provider
+
 mapq compare <keyword>             # headline feature: query all three, diff the answers
       [--city CITY] [--near lng,lat] [--radius M]
 
@@ -202,7 +236,7 @@ mapq providers                     # config status + capability matrix
 mapq config show|set|init          # manage API keys
 ```
 
-**No `--types` filter in v0.0.1.** The plan first listed one. It is not part of this version:
+**No `--types` filter.** The plan first listed one. It is not part of this version:
 a types filter needs a search endpoint that takes a type parameter, and the only Amap search
 route is blocked (HTTP 403) on the direct channel, so the filter cannot work for all three
 providers yet. It stays out until every provider has a search route that answers.
@@ -249,13 +283,15 @@ correctly is the actual job.
 │   ├── __main__.py                 # python -m mapquery
 │   ├── cli.py                      # argparse commands, argument wiring
 │   ├── config.py                   # env vars + config file, key lookup
-│   ├── models.py                   # Place, Route, GeoResult, ProviderResult
+│   ├── models.py                   # Place, PlaceDetail, Route, GeoResult, ProviderResult
 │   ├── coords.py                   # wgs84 / gcj02 / bd09 transforms
 │   ├── mercator.py                 # the Baidu Mercator metres
-│   ├── http.py                     # session, retries, backoff, rate limiter
+│   ├── http.py                     # session, retries, backoff, rate limiter, text pages
+│   ├── text.py                     # the text of a provider, made safe to show
 │   ├── cache.py                    # small disk cache for repeated queries
 │   ├── engine.py                   # thread pool, fan-out, merge, partial failure
 │   ├── compare.py                  # clustering + consensus + spread
+│   ├── hours.py                    # the opening hours and "is it open now"
 │   ├── render.py                   # table / json / csv output
 │   └── providers/
 │       ├── __init__.py             # provider registry
@@ -266,6 +302,7 @@ correctly is the actual job.
 │       └── direct_keys.py          # the keys of the direct channel
 ├── tools/
 │   ├── trace_sources.py           # re-record the traced replies
+│   ├── trace_pages.py             # re-record the pages of the providers
 │   └── smoke.py                    # one live call per provider
 └── tests/
     ├── conftest.py
@@ -274,6 +311,7 @@ correctly is the actual job.
     ├── test_cli.py
     ├── test_compare.py
     ├── test_config.py
+    ├── test_detail.py              # the model, the hours, the text and the command
     ├── test_coords.py
     ├── test_engine.py
     ├── test_http.py
@@ -281,7 +319,10 @@ correctly is the actual job.
     ├── test_providers.py
     ├── test_readme.py
     ├── test_render.py
-    └── test_tools.py
+    ├── test_tools.py
+    ├── test_detail_amap.py
+    ├── test_detail_baidu.py
+    └── test_detail_tencent.py
 ```
 
 ---
@@ -348,7 +389,22 @@ docs: add readme
 chore: release v0.0.1
 ```
 
-Then `git tag -a v0.0.1 -m "v0.0.1"`. No remote unless the user gives one.
+The v0.1.0 commits add the details of a place:
+
+```
+feat: add the model of a place, the opening hours and the text helpers
+feat: let the http layer read the pages of the providers
+feat: add the page readers of the three providers
+feat: add the detail command
+test: add the fixtures of the pages and the tests of the details
+docs: tell about the details of a place
+chore: release v0.1.0
+```
+
+The search of Amap without a key is part of the commit of the page readers, because it uses
+the same route of the page of Amap.
+
+Then `git tag -a v0.1.0 -m "v0.1.0"`. No remote unless the user gives one.
 
 ---
 
@@ -381,9 +437,12 @@ fixtures. Nothing comes from a map web page.
 
 ---
 
-## 12. Out of scope for v0.0.1
+## 12. Out of scope for v0.1.0
 
 - Map rendering and any kind of Web UI.
+- Running the JavaScript of a page. The pages that are read are rendered on the server, so
+  no browser and no script engine is needed.
+- The details of a place for a provider that does not publish a page of its own.
 - Transit timetables, fares and live traffic layers.
 - An interactive Python REPL — one-shot commands only.
 - Any paid API tier.

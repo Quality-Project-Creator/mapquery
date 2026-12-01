@@ -24,6 +24,7 @@ COMMANDS = (
     "convert",
     "district",
     "weather",
+    "detail",
     "providers",
     "config",
 )

@@ -42,16 +42,21 @@ mapq search 天安门 --city 北京 --limit 3
 ```
 
 ```
-baidu: ok (direct, 379 ms) | amap: not_configured (no AMAP_API_KEY) | tencent: ok (direct, 284 ms)
+baidu: ok (direct, 469 ms) | amap: ok (direct, 579 ms) | tencent: ok (direct, 365 ms)
 
- provider ┃ name            ┃ address                                  ┃ category              ┃        lng ┃       lat
+ provider ┃ name            ┃ address                                  ┃ category              ┃        lng ┃       lat 
 ━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━
- baidu    │ 天安门          │ 北京市东城区长安街                       │ 旅游景点;文物古迹     │  116.39759 │ 39.908776
- baidu    │ 天安门广场      │ 北京市东城区东长安街                     │ 旅游景点;文物古迹     │ 116.397799 │ 39.903307
- baidu    │ 天安门东        │ 地铁1号线八通线                          │ 交通设施;地铁站       │  116.40154 │ 39.907736
- tencent  │ 天安门          │ 北京市东城区东华门街道西长安街           │ 旅游景点:国家级景点   │  116.39747 │ 39.908823
- tencent  │ 天安门广场      │ 北京市东城区东长安街                     │ 旅游景点:风景名胜     │ 116.397827 │  39.90374
- tencent  │ 天安门广场-国旗 │ 北京市东城区东长安街与广场东侧路交叉口西 │ 旅游景点:其它旅游景点 │  116.39757 │  39.90693
+ baidu    │ 天安门          │ 北京市东城区长安街                       │ 旅游景点;文物古迹     │  116.39759 │ 39.908776 
+ baidu    │ 天安门广场      │ 北京市东城区东长安街                     │ 旅游景点;文物古迹     │ 116.397799 │ 39.903307 
+ baidu    │ 天安门东        │ 地铁1号线八通线                          │ 交通设施;地铁站       │  116.40154 │ 39.907736 
+ amap     │ 天安门          │ 长安街北侧                               │ 110202                │ 116.397463 │ 39.909187 
+ amap     │ 天安门广场      │ 东长安街                                 │ 110210|110105         │ 116.397755 │ 39.903182 
+ amap     │ 天安门(南门)    │ 长安街北侧天安门(天安门东地铁站A西北入口 │ 991400                │ 116.397495 │ 39.907991 
+          │                 │ 步行210米)                               │                       │            │           
+ tencent  │ 天安门          │ 北京市东城区东华门街道西长安街           │ 旅游景点:国家级景点   │  116.39747 │ 39.908823 
+ tencent  │ 天安门广场      │ 北京市东城区东长安街                     │ 旅游景点:风景名胜     │ 116.397827 │  39.90374 
+ tencent  │ 天安门广场-国旗 │ 北京市东城区东长安街与广场东侧路交叉口西 │ 旅游景点:其它旅游景点 │  116.39757 │  39.90693 
+          │                 │ 南方向174米左右                          │                       │            │           
 ```
 
 第一行是每个服务商的态。它说明谁答了、走的是哪条通道、用了多久。
@@ -63,29 +68,44 @@ mapq compare 天安门 --city 北京 --limit 5
 ```
 
 ```
-baidu: ok (direct, 405 ms) | amap: not_configured (no AMAP_API_KEY) | tencent: ok (direct, 6 ms)
+baidu: ok (direct, 546 ms) | amap: ok (direct, 493 ms) | tencent: ok (direct, 365 ms)
 
-                                        Clusters
- id ┃ name            ┃ providers      ┃ members ┃        lng ┃       lat ┃ spread_max_m
-━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━
-  1 │ 天安门          │ baidu, tencent │       3 │ 116.397545 │ 39.908781 │         12.5
-  2 │ 天安门广场      │ baidu, tencent │       2 │ 116.397813 │ 39.903523 │         48.2
-  3 │ 天安门东        │ baidu, tencent │       2 │ 116.401407 │ 39.907755 │         23.1
-  4 │ 天安门西        │ baidu          │       1 │ 116.391652 │ 39.907463 │          0.0
-  5 │ 天安门广场-国旗 │ tencent        │       1 │  116.39757 │  39.90693 │          0.0
-  6 │ 天安门广场-入口 │ tencent        │       1 │ 116.399506 │ 39.900906 │          0.0
+                                                     Places                                                     
+ provider ┃ name             ┃ address                                                 ┃        lng ┃       lat 
+━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━
+ baidu    │ 天安门           │ 北京市东城区长安街                                      │  116.39759 │ 39.908776 
+ baidu    │ 天安门广场       │ 北京市东城区东长安街                                    │ 116.397799 │ 39.903307 
+ baidu    │ 天安门东         │ 地铁1号线八通线                                         │  116.40154 │ 39.907736 
+ baidu    │ 天安门西         │ 地铁1号线八通线                                         │ 116.391652 │ 39.907463 
+ baidu    │ 天安门-城楼      │ 北京市东城区西长安街天安门                              │ 116.397573 │ 39.908744 
+ amap     │ 天安门           │ 长安街北侧                                              │ 116.397463 │ 39.909187 
+ amap     │ 天安门广场       │ 东长安街                                                │ 116.397755 │ 39.903182 
+ amap     │ 天安门(南门)     │ 长安街北侧天安门(天安门东地铁站A西北入口步行210米)      │ 116.397495 │ 39.907991 
+ amap     │ 天安门东(地铁站) │ 1号线/八通线                                            │ 116.401216 │  39.90778 
+ amap     │ 天安门-城楼      │ 东长安街天安门(天安门东地铁站A西北入口步行290米)        │ 116.397488 │ 39.908717 
+ tencent  │ 天安门           │ 北京市东城区东华门街道西长安街                          │  116.39747 │ 39.908823 
+ tencent  │ 天安门广场       │ 北京市东城区东长安街                                    │ 116.397827 │  39.90374 
+ tencent  │ 天安门广场-国旗  │ 北京市东城区东长安街与广场东侧路交叉口西南方向174米左右 │  116.39757 │  39.90693 
+ tencent  │ 天安门东[地铁站] │ 地铁1号线八通线                                         │ 116.401273 │ 39.907773 
+ tencent  │ 天安门城楼       │ 北京市东城区东长安街天安门广场北侧                      │ 116.397513 │ 39.908739 
 
-                    Consensus
- id ┃ name       ┃ providers      ┃ spread_max_m
-━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━
-  1 │ 天安门     │ baidu, tencent │         12.5
-  2 │ 天安门广场 │ baidu, tencent │         48.2
-  3 │ 天安门东   │ baidu, tencent │         23.1
+                                           Clusters                                            
+ id ┃ name            ┃ providers            ┃ members ┃        lng ┃       lat ┃ spread_max_m 
+━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━
+  1 │ 天安门          │ amap, baidu, tencent │       7 │ 116.397513 │ 39.908711 │        133.0 
+  2 │ 天安门广场      │ amap, baidu, tencent │       3 │ 116.397794 │  39.90341 │         62.4 
+  3 │ 天安门东        │ amap, baidu, tencent │       3 │ 116.401343 │ 39.907763 │         28.1 
+  4 │ 天安门西        │ baidu                │       1 │ 116.391652 │ 39.907463 │          0.0 
+  5 │ 天安门广场-国旗 │ tencent              │       1 │  116.39757 │  39.90693 │          0.0 
 
-Spread: 3 clusters with more than one place, max 48.2 m, mean 27.9 m
+                       Consensus                       
+ id ┃ name       ┃ providers            ┃ spread_max_m 
+━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━
+  1 │ 天安门     │ amap, baidu, tencent │        133.0 
+  2 │ 天安门广场 │ amap, baidu, tencent │         62.4 
+  3 │ 天安门东   │ amap, baidu, tencent │         28.1 
 
-Skipped:
-  amap: Amap (Gaode) needs the key AMAP_API_KEY for search
+Spread: 3 clusters with more than one place, max 133.0 m, mean 74.5 m
 ```
 
 ### 3. 换算坐标
@@ -124,6 +144,8 @@ mapq convert --from bd09 --to gcj02 116.403963,39.915119
 - 接口有速率限制。碰上繁忙的一分钟，你拿到的是 `rate_limited`，而不是数据。工具会如实告诉你，绝不会把限流伪装成"没有结果"。
 
 百度的直连通道用官方 WebService API 加上百度前端代码包里的 AK；`map.baidu.com` 的网页接口作为备份。腾讯的直连通道用 `apis.map.qq.com` 的 WebService API 加前端 Key。高德的直连通道用 `www.amap.com` 的服务接口。
+
+单个地点的详情来自服务商自己的页面。高德和腾讯的页面是服务端渲染的，字段就在 HTML 里；百度则用它自己发的详情请求。工具从不打开浏览器，也从不执行页面里的 JavaScript。
 
 ### 官方通道（official）
 
@@ -182,7 +204,7 @@ mapq search 天安门 --city 北京 --limit 3
 
 可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`。
 
-带上 `--near` 时，工具还会显示到该点的距离。百度和腾讯的直连通道不支持周边检索，所以这两家会报 `not_supported`，其他服务商照常返回。
+带上 `--near` 时，工具还会显示到该点的距离。百度、高德和腾讯的直连通道不支持周边检索，所以这三家会报 `not_supported`，其他服务商照常返回。配上你自己的 Key 之后，高德可以支持。
 
 空关键词、空地址、空 `--city`、空 `--providers` 都是用法错误。工具会在调用任何服务商之前就以退出码 2 停下，并说明哪里不对。
 
@@ -283,6 +305,38 @@ mapq compare 天安门 --city 北京 --limit 5
 
 可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`。
 
+### `mapq detail <provider> <uid>`
+
+显示服务商页面上某个地点的全部字段。
+
+```bash
+mapq detail baidu a0e36ae1cb7d825785420e66
+```
+
+```
+baidu: ok (direct, 213 ms)
+
+                                                    Details                                                     
+ provider ┃ name                     ┃ address          ┃ phone                        ┃        lng ┃       lat 
+━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━
+ baidu    │ 海底捞火锅(北京合生汇店) │ 西大望路合生汇B2 │ (010)85550662; (010)85550663 │ 116.482244 │ 39.894129 
+
+                                                        Extra                                                        
+ provider ┃ category    ┃ business_hours ┃ open_now ┃ rating ┃ rating_count ┃ avg_cost ┃ images_count ┃ review_count 
+━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━
+ baidu    │ 美食;中餐厅 │ 10:00-07:00    │ yes      │    5.0 │           12 │    140.4 │            4 │            1 
+
+Missing: announcement, transit, description
+```
+
+地点用它自己的 id 查找，所以这个 id 必须来自同一家服务商。`mapq search` 会给出它找到的每个地点的 id。
+
+id 属于某一家服务商，所以命令行上要写明是哪一家。高德的 id 拿到腾讯那儿是不管用的。
+
+详情永远读自服务商的页面，所以状态行里的通道永远是 `direct`。不需要你自己的 Key，配了也不会改变走的路线。
+
+页面没有给出的字段会在表格下面列出来，你就能知道服务商没有说什么。JSON 输出里是全部字段，包括图片、评论和附近的地点。
+
 ### `mapq convert --from <system> --to <system> <lng,lat>`
 
 把一个点从一种坐标系换到另一种。这一步是纯本地的，永远可用，从不联网。
@@ -322,12 +376,12 @@ mapq providers
 ```
 
 ```
-                                               Providers
- provider ┃ name         ┃ channel ┃ key     ┃ search ┃ geocode ┃ reverse ┃ route ┃ district ┃ weather
-━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━
- baidu    │ Baidu Maps   │ direct  │ not set │ yes    │ yes     │ yes     │ no    │ no       │ no
- amap     │ Amap (Gaode) │ direct  │ not set │ no     │ yes     │ no      │ yes   │ no       │ no
- tencent  │ Tencent Maps │ direct  │ not set │ yes    │ yes     │ yes     │ yes   │ yes      │ no
+                                                   Providers                                                    
+ provider ┃ name         ┃ channel ┃ key     ┃ search ┃ geocode ┃ reverse ┃ route ┃ district ┃ weather ┃ detail 
+━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━
+ baidu    │ Baidu Maps   │ direct  │ not set │ yes    │ yes     │ yes     │ no    │ no       │ no      │ yes    
+ amap     │ Amap (Gaode) │ direct  │ not set │ yes    │ yes     │ no      │ yes   │ no       │ no      │ yes    
+ tencent  │ Tencent Maps │ direct  │ not set │ yes    │ yes     │ yes     │ yes   │ yes      │ no      │ yes    
 ```
 
 ### `mapq config show|set|init`
@@ -467,13 +521,53 @@ BD-09 是在 GCJ-02 之上再叠一层偏移。两者加起来能把一个点挪
 
 ---
 
+## 单个地点的详情
+
+数据接口给出地点的名称、地址和坐标。这足够拿来比较各家，但不足以回答一个人真正会问的问题：现在营业吗，人均多少钱，电话号码是多少，评论里说了什么。
+
+所以工具会读服务商针对单个地点的页面。高德和腾讯的页面是服务端渲染的，字段就在 HTML 里；百度则用它自己发的详情请求。工具从不打开浏览器，也从不执行页面里的 JavaScript。
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 地点名称。 |
+| `address` | 服务商写的地址。 |
+| `phone` | 电话号码，可能不止一个。 |
+| `lng`、`lat` | GCJ-02 坐标，也就是工具内部使用的坐标系。 |
+| `raw_lng`、`raw_lat` | 服务商原始写出的坐标。 |
+| `coord_system` | 原始坐标所属的坐标系。 |
+| `category`、`category_tags` | 地点的类别。 |
+| `business_hours` | 服务商写的营业时间。 |
+| `open_now` | 按中国时间算，现在是否营业。 |
+| `rating` | 评分。 |
+| `rating_count` | 评论数。 |
+| `avg_cost` | 人均消费。 |
+| `images` | 地点图片的地址。 |
+| `review_summary` | 关于评论的一段小结。 |
+| `review_samples` | 几条评论。 |
+| `announcement` | 地点的公告。 |
+| `facilities` | 地点的配套设施，比如停车、充电。 |
+| `nearby` | 附近的地点。 |
+| `transit` | 公交、地铁信息。 |
+| `description` | 地点介绍。 |
+| `missing_fields` | 页面没有给出的字段。 |
+
+三家的字段并不一样。百度的字段最多，高德有营业时间和图片，腾讯有评论和介绍。某家不提供的字段就是 `null`，同时会列在 `missing_fields` 里。工具不会用猜测去填字段。
+
+### 营业时间
+
+营业时间是一段文字，比如 "10:00-22:00" 或 "10:00-14:00, 17:00-22:00"。工具把这段文字读成时间区间，再和中国时间比较，于是 `open_now` 能告诉你现在是否营业。
+
+读不出营业时间的地点，`open_now` 是 `null`，绝不是 `false`。工具不会在不知道的时候说一个地方关门了。
+
+---
+
 ## 局限与实话
 
 下面这些是在直连通道上、**不需要你自己的 Key** 就能用的：
 
 | 功能 | Baidu | Amap | Tencent |
 |---|---|---|---|
-| POI 搜索 | 支持 | 需要 `AMAP_API_KEY` | 支持 |
+| POI 搜索 | 支持 | 支持 | 支持 |
 | 地理编码 | 支持 | 支持 | 支持 |
 | 逆地理编码 | 支持 | 需要 `AMAP_API_KEY` | 支持 |
 | 驾车路线 | 需要 `BAIDU_MAP_AK` | 支持 | 支持 |
@@ -482,8 +576,11 @@ BD-09 是在 GCJ-02 之上再叠一层偏移。两者加起来能把一个点挪
 | 公交路线 | 不支持 | 需要 `AMAP_API_KEY` | 支持 |
 | 行政区划 | 不支持 | 需要 `AMAP_API_KEY` | 支持 |
 | 天气 | 不支持 | 需要 `AMAP_API_KEY` | 不支持 |
+| 单个地点的详情 | 支持 | 支持 | 支持 |
 
 "需要 Key"的意思是这个功能只在官方通道上有，所以你得配上那家的 Key。"不支持"的意思是这家根本没有这个功能。百度在这个工具里只有驾车路线。
+
+单个地点的详情读自服务商的页面，所以它在直连通道上就能用，不需要 Key。高德的搜索也是从高德自己的页面读的，因为高德的数据接口在直连通道上会返回 HTTP 403。
 
 高德的骑行路线在官方通道的 v4 接口上，腾讯的骑行路线在 `direction/v1/bicycling`。两家的模式名都叫 `bicycling`。
 
@@ -492,7 +589,7 @@ BD-09 是在 GCJ-02 之上再叠一层偏移。两者加起来能把一个点挪
 - 被限流的服务商报的是 `rate_limited`，这和"没有结果"不是一回事。工具绝不会把限流变成空答案。
 - 做不到某个功能的服务商报 `not_supported`；做得到但没配 Key 的报 `not_configured`。
 - 直连通道用的共享 Key 属于服务商的线上网站，它们很忙。如果命令返回 `rate_limited`，等一会儿再试，或者配一个自己的 Key。
-- 工具只调用服务商的数据接口。它从不打开浏览器，也从不解析网页。
+- 工具只调用服务商的数据接口和页面。它从不打开浏览器，也从不执行页面里的 JavaScript。被读取的页面都是服务端渲染的。
 - 服务商返回的提示信息不会出现在界面上，因为那些信息可能是中文。工具用英文说明发生了什么。
 
 ---
@@ -533,13 +630,15 @@ mapquery/
 │   ├── __main__.py                 # python -m mapquery
 │   ├── cli.py                      # the commands and the options
 │   ├── config.py                   # the keys, from the environment and the file
-│   ├── models.py                   # Place, Route, GeoResult, ProviderResult
+│   ├── models.py                   # Place, PlaceDetail, Route, GeoResult, ProviderResult
 │   ├── coords.py                   # wgs84, gcj02 and bd09
 │   ├── mercator.py                 # the Baidu Mercator metres
 │   ├── http.py                     # the session, the retries and the rate limits
 │   ├── cache.py                    # the small disk cache
 │   ├── engine.py                   # the thread pool and the fan out
 │   ├── compare.py                  # the clusters, the consensus and the spread
+│   ├── hours.py                    # the opening hours and "is it open now"
+│   ├── text.py                     # the text of a provider, made safe to show
 │   ├── render.py                   # the table, the JSON and the CSV
 │   └── providers/
 │       ├── __init__.py             # the registry
@@ -550,6 +649,7 @@ mapquery/
 │       └── direct_keys.py          # the keys of the direct channel
 ├── tools/
 │   ├── trace_sources.py           # re-record the traced replies
+│   ├── trace_pages.py             # re-record the pages of the providers
 │   ├── smoke.py                   # one live call per provider
 │   └── check_readmes.py           # check that the two readmes agree
 └── tests/
@@ -559,6 +659,7 @@ mapquery/
     ├── test_cli.py
     ├── test_compare.py
     ├── test_config.py
+    ├── test_detail.py              # the model, the hours, the text and the command
     ├── test_coords.py
     ├── test_engine.py
     ├── test_http.py
@@ -567,6 +668,9 @@ mapquery/
     ├── test_readme.py
     ├── test_render.py
     └── test_tools.py
+    ├── test_detail_amap.py
+    ├── test_detail_baidu.py
+    └── test_detail_tencent.py
 ```
 
 ---
