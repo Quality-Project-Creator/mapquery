@@ -172,6 +172,7 @@ def _schedule(text: Optional[str]) -> Optional[Dict[int, _Day]]:
         return None
 
     days: Dict[int, _Day] = {}
+    unclear: Set[int] = set()
 
     for wanted, part in _parts(str(text)):
         # The words that stop the visitors cut the part of the text that
@@ -197,10 +198,17 @@ def _schedule(text: Optional[str]) -> Optional[Dict[int, _Day]]:
                 day.ranges.extend(ranges)
             elif stopped or wanted is not None:
                 # The part names days but says nothing that can be read.
-                day.unclear = True
+                unclear.add(number)
 
     if not days:
         return None
+
+    # A day is only unclear when nothing else was read about it. The
+    # order of the parts of the text must not matter.
+    for number in unclear:
+        day = days[number]
+        if not day.ranges and not day.closed:
+            day.unclear = True
     return days
 
 

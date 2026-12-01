@@ -111,6 +111,13 @@ def test_hours_that_cannot_be_read_give_none() -> None:
     assert is_open_now(text, tuesday) is None
 
 
+def test_the_order_of_the_days_and_the_hours_does_not_matter() -> None:
+    """A text that names the days after the hours is read as well."""
+    monday = datetime(2026, 12, 7, 10, 0)
+
+    assert is_open_now("09:00-17:00 周一至周五", monday) is True
+
+
 def test_two_ranges_that_are_not_separated_by_a_comma_are_read() -> None:
     """Two ranges of one day are read, whatever holds between them."""
     afternoon = datetime(2026, 12, 1, 14, 0)
