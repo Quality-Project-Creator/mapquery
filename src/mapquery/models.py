@@ -106,6 +106,8 @@ class PlaceDetail:
 # does not hold is named in the missing fields of the place, so the user
 # knows what the provider did not say.
 DETAIL_FIELDS = (
+    "address",
+    "phone",
     "category",
     "rating",
     "rating_count",

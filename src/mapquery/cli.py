@@ -1459,6 +1459,7 @@ def _cmd_detail(args: argparse.Namespace) -> int:
 
     if fmt == "csv":
         csv_columns = columns + extra_columns[1:]
+        rows = [_detail_row(detail, safe=True) for detail in details]
         print(render_status_line(results), file=sys.stderr)
         if getattr(args, "verbose", False):
             print(render_verbose_details(results), file=sys.stderr)
@@ -1468,21 +1469,33 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     return _finish(args, rows, columns, payload, results)
 
 
-def _detail_row(detail: PlaceDetail) -> Dict[str, Any]:
+def _detail_row(detail: PlaceDetail, safe: bool = False) -> Dict[str, Any]:
     """Return one place detail as a row of the table and of the CSV.
 
-    The text of the provider is made safe for a spreadsheet cell, so a
-    name that starts like a formula cannot run as one.
+    The text of the provider is made safe for a spreadsheet cell when
+    the row goes into a CSV, so a name that starts like a formula cannot
+    run as one. The table shows the text as it is.
     """
+    name = detail.name
+    address = detail.address or ""
+    phone = "; ".join(detail.phone)
+    category = detail.category or ""
+    hours = detail.business_hours or ""
+    if safe:
+        name = csv_safe(name)
+        address = csv_safe(address)
+        phone = csv_safe(phone)
+        category = csv_safe(category)
+        hours = csv_safe(hours)
     return {
         "provider": detail.provider,
-        "name": csv_safe(detail.name),
-        "address": csv_safe(detail.address or ""),
-        "phone": csv_safe("; ".join(detail.phone)),
+        "name": name,
+        "address": address,
+        "phone": phone,
         "lng": round(detail.lng, 6) if detail.lng is not None else "",
         "lat": round(detail.lat, 6) if detail.lat is not None else "",
-        "category": csv_safe(detail.category or ""),
-        "business_hours": csv_safe(detail.business_hours or ""),
+        "category": category,
+        "business_hours": hours,
         "open_now": _yes_no(detail.open_now),
         "rating": detail.rating if detail.rating is not None else "",
         "rating_count": detail.rating_count if detail.rating_count is not None else "",

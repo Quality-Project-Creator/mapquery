@@ -75,6 +75,57 @@ def test_a_place_without_hours_is_not_called_closed() -> None:
     assert is_open_now(None) is None
 
 
+def test_the_days_of_the_week_are_read() -> None:
+    """A text that names the days holds for those days only."""
+    monday = datetime(2026, 12, 7, 10, 0)
+    tuesday = datetime(2026, 12, 1, 10, 0)
+
+    # The museum is open on Monday and closed on Tuesday.
+    assert is_open_now("周一,周三至周日 09:00-17:00；周二 全天关闭", monday) is True
+    assert is_open_now("周一,周三至周日 09:00-17:00；周二 全天关闭", tuesday) is False
+
+
+def test_a_day_that_the_text_does_not_name_is_closed() -> None:
+    """A text that names the days is the schedule of a week."""
+    monday = datetime(2026, 12, 7, 10, 0)
+    saturday = datetime(2026, 12, 5, 10, 0)
+
+    # The text of the shop holds the hours of the working days only.
+    assert is_open_now("周一至周五 07:00-18:00", monday) is True
+    assert is_open_now("周一至周五 07:00-18:00", saturday) is False
+
+
+def test_the_hours_of_a_day_end_with_that_day() -> None:
+    """A moment after the hours of the day is not open."""
+    evening = datetime(2026, 12, 7, 19, 0)
+
+    assert is_open_now("周一至周五 07:00-18:00", evening) is False
+
+
+def test_hours_that_cannot_be_read_give_none() -> None:
+    """A text that stops the visitors gives None, never a wrong answer."""
+    tuesday = datetime(2026, 12, 1, 10, 0)
+
+    text = "周二至周日停止入场16:00 开放时间09:00-17:00"
+
+    assert is_open_now(text, tuesday) is None
+
+
+def test_two_ranges_that_are_not_separated_by_a_comma_are_read() -> None:
+    """Two ranges of one day are read, whatever holds between them."""
+    afternoon = datetime(2026, 12, 1, 14, 0)
+
+    assert is_open_now("09:00-12:00 13:00-18:00", afternoon) is True
+    assert is_open_now("09:00-12:00/13:00-18:00", afternoon) is True
+
+
+def test_a_day_that_is_closed_is_never_open() -> None:
+    """A day that the text closes is closed, even with hours of its own."""
+    tuesday = datetime(2026, 12, 1, 10, 0)
+
+    assert is_open_now("周二 09:00-17:00 全天关闭", tuesday) is False
+
+
 # ----------------------------------------------------------------------
 # The text of a provider
 # ----------------------------------------------------------------------
@@ -287,6 +338,21 @@ def test_an_empty_uid_is_a_usage_error(capsys: pytest.CaptureFixture) -> None:
 
     assert code == 2
     assert "uid" in capsys.readouterr().err
+
+
+def test_a_uid_with_a_control_character_never_reaches_the_terminal() -> None:
+    """A uid that a user typed never puts a control character in a message."""
+    from mapquery.config import Config
+    from mapquery.http import HttpClient
+    from mapquery.models import ProviderError
+    from mapquery.providers import get_provider
+
+    config = Config()
+    for name in ("amap", "tencent"):
+        provider = get_provider(name, config, HttpClient(config))
+        with pytest.raises(ProviderError) as info:
+            provider.parse_detail("<html></html>", "\x1b[31mEVIL\x1b[0m")
+        assert "\x1b" not in str(info.value)
 
 
 def test_a_provider_that_is_not_in_the_list_is_a_usage_error(

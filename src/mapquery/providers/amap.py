@@ -666,7 +666,7 @@ class AmapProvider(Provider):
                 # the fields of the place cannot be read.
                 raise self._parse_error(url)
             raise ProviderError(
-                "Amap found no place for the uid {0}".format(uid),
+                "Amap found no place for the uid {0}".format(one_line(uid)),
                 ProviderStatus.NOT_FOUND,
             )
         name = one_line(business.get("name"))
@@ -690,7 +690,7 @@ class AmapProvider(Provider):
             phone=phone,
             lng=lng,
             lat=lat,
-            coord_system=CoordSystem.GCJ02,
+            coord_system=CoordSystem.GCJ02 if lng is not None else None,
             raw_lng=lng,
             raw_lat=lat,
             category=category or None,

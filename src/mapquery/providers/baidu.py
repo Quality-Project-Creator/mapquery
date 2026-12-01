@@ -107,12 +107,21 @@ def _hours_text(value: Any) -> str:
     return one_line(value)
 
 
+# The shortest text that the provider encodes. A shorter value that
+# happens to look like Base64 is kept as it is.
+MIN_ENCODED_LENGTH = 8
+
+
 def _decode_text(value: str) -> str:
     """Return the text, decoded when the provider sent it as Base64.
 
     The name of the user and the text of a review are sometimes Base64.
     A value that is not Base64 is kept as it is.
     """
+    if len(value) < MIN_ENCODED_LENGTH:
+        # A short value is more likely to be a text that looks like
+        # Base64 than a text that the provider encoded.
+        return value
     try:
         decoded = base64.b64decode(value, validate=True).decode("utf-8")
     except ValueError:
@@ -760,23 +769,29 @@ class BaiduProvider(Provider):
         return ""
 
     def _category_tags_of(self, content: Dict[str, Any], info: Dict[str, Any]) -> List[str]:
-        """Return the tags that name the kind of the place."""
+        """Return the tags that name the kind of the place.
+
+        The tags of the content of the place name what kind of place it
+        is. The attributes of the place name what it has, so they are
+        facilities and not kinds.
+        """
         tags: List[str] = []
         tags.extend(TAG_SPLIT.split(one_line(content.get("std_tag"))))
         tags.extend(LIST_SPLIT.split(one_line(info.get("tag"))))
         poi_tags = self._dict(info.get("poi_tags"))
         for value in self._list(poi_tags.get("content_tag")):
             tags.append(one_line(value))
-        for attr in self._list(poi_tags.get("attr_tag")):
-            tags.append(one_line(self._dict(attr).get("name")))
         return dedupe(tags)
 
     def _facilities_of(self, info: Dict[str, Any]) -> List[str]:
-        """Return the facilities of the place."""
+        """Return the facilities of the place.
+
+        A facility is an attribute of the place that names one, such as
+        a parking or a charging point. The tags of the content of the
+        place name the kind of the place, so they are not facilities.
+        """
         poi_tags = self._dict(info.get("poi_tags"))
         facilities: List[str] = []
-        for value in self._list(poi_tags.get("content_tag")):
-            facilities.append(one_line(value))
         for attr in self._list(poi_tags.get("attr_tag")):
             name = one_line(self._dict(attr).get("name"))
             lowered = name.lower()
@@ -861,6 +876,7 @@ class BaiduProvider(Provider):
         1. content.point
         2. content.diPointX and content.diPointY
         3. detail_info.navi_xy.diPoint
+        4. detail_info.point
         """
         point = self._dict(content.get("point"))
         x = to_float(point.get("x"))
@@ -876,6 +892,11 @@ class BaiduProvider(Provider):
         di_point = self._dict(navi.get("diPoint"))
         x = to_float(di_point.get("x"))
         y = to_float(di_point.get("y"))
+        if x is not None and y is not None:
+            return (x, y)
+        point = self._dict(info.get("point"))
+        x = to_float(point.get("x"))
+        y = to_float(point.get("y"))
         if x is not None and y is not None:
             return (x, y)
         return None

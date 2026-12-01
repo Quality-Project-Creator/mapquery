@@ -88,13 +88,14 @@ def test_the_recorded_reply_gives_the_fields_of_the_place() -> None:
     assert detail.address == "西大望路合生汇B2"
     assert detail.phone == ["(010)85550662", "(010)85550663"]
     assert detail.category == "美食;中餐厅"
+    # The tags name the kind of the place. The attributes name what the
+    # place has, so they are facilities and not kinds.
     assert detail.category_tags == [
         "美食",
         "中餐厅",
         "四川火锅",
         "B2层",
         "放心消费承诺",
-        "有充电站",
     ]
 
 
@@ -173,12 +174,13 @@ def test_the_summary_of_the_reviews_falls_back_to_the_reviews() -> None:
 
 
 def test_the_facilities_of_the_place_are_read() -> None:
-    """The tags of the place and the words that name a facility are read."""
+    """Only the attributes that name a facility are facilities."""
     detail = parse_recorded()
 
-    assert "放心消费承诺" in detail.facilities
     # The name of the attribute holds the word of charging.
-    assert "有充电站" in detail.facilities
+    assert detail.facilities == ["有充电站"]
+    # A tag of the place names the kind of the place, not a facility.
+    assert "放心消费承诺" not in detail.facilities
 
 
 def test_the_places_next_to_the_place_are_read() -> None:
@@ -252,6 +254,7 @@ def test_a_place_without_a_point_has_no_coordinates() -> None:
     content.pop("diPointX")
     content.pop("diPointY")
     content["ext"]["detail_info"].pop("navi_xy")
+    content["ext"]["detail_info"].pop("point")
 
     provider = make_provider()
     detail = provider.parse_detail(body, UID)
@@ -270,6 +273,7 @@ def test_a_point_that_cannot_be_read_leaves_the_coordinates_empty() -> None:
     content["diPointX"] = "not a number"
     content["diPointY"] = "not a number"
     content["ext"]["detail_info"].pop("navi_xy")
+    content["ext"]["detail_info"].pop("point")
 
     provider = make_provider()
     detail = provider.parse_detail(body, UID)

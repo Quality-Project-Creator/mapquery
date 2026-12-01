@@ -14,13 +14,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The script that records the replies of the providers.
 SCRIPT = os.path.join(ROOT, "tools", "trace_sources.py")
 
+# The script that records the pages of the providers.
+PAGE_SCRIPT = os.path.join(ROOT, "tools", "trace_pages.py")
+
 # The folder with the recorded replies.
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
 
 def load_script() -> Any:
     """Return the trace script as a module."""
-    spec = importlib.util.spec_from_file_location("trace_sources", SCRIPT)
+    return _load(SCRIPT, "trace_sources")
+
+
+def load_page_script() -> Any:
+    """Return the trace script of the pages as a module."""
+    return _load(PAGE_SCRIPT, "trace_pages")
+
+
+def _load(path: str, name: str) -> Any:
+    """Return a script of the tools as a module."""
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -113,3 +126,35 @@ def test_no_document_holds_a_full_key_outside_the_two_allowed_places() -> None:
                 continue
             for key in keys:
                 assert key not in text, path
+
+
+def test_the_page_script_hides_every_key_of_a_query_string() -> None:
+    """Every key of a query string is masked, known or not."""
+    script = load_page_script()
+
+    text = script.scrub("https://example.com/x?key=some-other-key&ak=another-one")
+
+    assert "some-other-key" not in text
+    assert "another-one" not in text
+    assert "MASKED" in text
+
+
+def test_the_page_script_hides_a_signed_address() -> None:
+    """The signed address of a photo is masked as well."""
+    script = load_page_script()
+
+    text = script.scrub(
+        "https://example.com/a.png?authorization=bce-auth-v1%2F1234%2F2026-09-01"
+    )
+
+    assert "bce-auth-v1" not in text
+    assert "MASKED" in text
+
+
+def test_the_page_script_keeps_the_rest_of_the_page() -> None:
+    """The masking does not touch the content of the page."""
+    script = load_page_script()
+
+    text = script.scrub("<html><body>\u4e00\u4e8c\u4e09</body></html>")
+
+    assert "\u4e00\u4e8c\u4e09" in text

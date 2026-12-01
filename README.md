@@ -630,8 +630,8 @@ request is used. No browser is opened and no JavaScript is run.
 | `address` | The address as the provider writes it. |
 | `phone` | The phone numbers. A place can have more than one. |
 | `lng`, `lat` | The point in GCJ-02, the system that the tool keeps. |
-| `raw_lng`, `raw_lat` | The point as the provider wrote it. |
-| `coord_system` | The system of the raw point. |
+| `raw_lng`, `raw_lat` | The point in the system of the provider. |
+| `coord_system` | The system of that point, such as `gcj02` or `bd09`. |
 | `category`, `category_tags` | What kind of place it is. |
 | `business_hours` | The opening hours, as the provider writes them. |
 | `open_now` | Whether the place is open right now, in the time of China. |
@@ -657,17 +657,21 @@ field with a guess.
 ### The opening hours
 
 The opening hours are a text, such as "10:00-22:00" or
-"10:00-14:00, 17:00-22:00". The tool reads the text into ranges and
-compares them with the time in China, so `open_now` says whether the
-place is open right now.
+"周一至周五 07:00-18:00；周六至周日 09:00-20:00". The tool reads the days
+that the text names and the time ranges of each of those days, and it
+compares them with the time in China. So `open_now` says whether the
+place is open right now, and a museum that is closed on Mondays is
+closed today.
+
+A text that names the days is the schedule of a week, so a day that it
+does not name is a day that the place is closed.
 
 A place whose hours cannot be read gets `null` for `open_now`, never
 `false`. The tool does not call a place closed when it does not know.
 
 The tool reads the times that are in the text, and it does not keep a
-calendar. A place that closes on one day of the week, such as
-"09:00-21:00, closed on Mondays", is read as its hours. The text of
-the provider is the only source.
+calendar. A holiday is not known, so a place that opens on a holiday is
+read as closed that day. The text of the provider is the only source.
 
 ---
 

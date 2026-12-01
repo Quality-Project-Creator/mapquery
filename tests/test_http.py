@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from mapquery.cache import Cache
 from mapquery.config import Config
 from mapquery.http import (
     HttpClient,
@@ -35,6 +36,23 @@ class FakeResponse:
         return self._body
 
 
+class FakePage:
+    """A fake answer that holds a page of text."""
+
+    def __init__(self, status_code: int = 200, text: str = "<html>a place</html>") -> None:
+        """Store the status and the text of the page."""
+        self.status_code = status_code
+        self.text = text
+        self.content = text.encode("utf-8")
+        self.encoding = "utf-8"
+        self.headers: Dict[str, str] = {}
+        self.ok = 200 <= status_code < 300
+
+    def json(self) -> Any:
+        """Return the body. A page holds no JSON."""
+        raise ValueError("no json")
+
+
 class FakeSession:
     """A session that gives back prepared answers."""
 
@@ -54,7 +72,7 @@ class FakeSession:
 class FakeClient(HttpClient):
     """A client that never touches the network."""
 
-    def __init__(self, responses: List[FakeResponse], **kwargs: Any) -> None:
+    def __init__(self, responses: List[Any], **kwargs: Any) -> None:
         """Build a client with a fake session."""
         super().__init__(**kwargs)
         self.fake = FakeSession(responses)
@@ -121,7 +139,7 @@ def _no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(HttpClient, "_backoff", lambda self, attempt: 0.0)
 
 
-def _client(responses: List[FakeResponse]) -> FakeClient:
+def _client(responses: List[Any]) -> FakeClient:
     """Return a client that gives back the prepared answers."""
     return FakeClient(responses, config=Config(retries=2))
 
@@ -577,3 +595,99 @@ def test_a_body_that_holds_no_map_data_is_never_kept_in_the_cache() -> None:
 
     # The web route of Baidu has no status and holds real data, it is kept.
     assert is_good_body({"content": [{"name": "a place"}], "result": {}}) is True
+
+
+# ----------------------------------------------------------------------
+# The pages of the providers
+# ----------------------------------------------------------------------
+
+
+def test_a_page_comes_back_as_text() -> None:
+    """A page is returned as text, with the facts of the request."""
+    client = _client([FakePage(200, "<html>a place</html>")])
+
+    answer = client.request_text("https://example.com/place")
+
+    assert answer.text == "<html>a place</html>"
+    assert answer.status_code == 200
+    assert answer.attempts == 1
+    assert answer.cached is False
+
+
+def test_a_page_that_is_the_risk_control_is_blocked() -> None:
+    """A page of the risk control is blocked and never read as an answer."""
+    client = _client([FakePage(200, "<html>{\"rgv587_flag\":1}</html>")])
+
+    with pytest.raises(ProviderError) as info:
+        client.request_text("https://example.com/place")
+
+    assert info.value.status == ProviderStatus.BLOCKED
+
+
+def test_a_blocked_page_is_never_kept_in_the_cache(tmp_path) -> None:
+    """The risk control of a provider must not be replayed from the cache."""
+    cache = Cache(str(tmp_path), enabled=True)
+    client = FakeClient(
+        [FakePage(200, "<html>{\"x5sec\":1}</html>"), FakePage(200, "<html>a place</html>")],
+        config=Config(retries=2),
+        cache=cache,
+    )
+
+    with pytest.raises(ProviderError):
+        client.request_text("https://example.com/place", provider="amap")
+    answer = client.request_text("https://example.com/place", provider="amap")
+
+    assert answer.text == "<html>a place</html>"
+    assert answer.cached is False
+    assert len(client.fake.calls) == 2
+
+
+def test_a_page_is_kept_in_the_cache(tmp_path) -> None:
+    """A page that answers is kept, so a second call makes no request."""
+    cache = Cache(str(tmp_path), enabled=True)
+    client = FakeClient([FakePage(200, "<html>a place</html>")], cache=cache)
+
+    first = client.request_text("https://example.com/place", provider="amap")
+    second = client.request_text("https://example.com/place", provider="amap")
+
+    assert first.cached is False
+    assert second.cached is True
+    assert second.text == first.text
+    assert len(client.fake.calls) == 1
+
+
+def test_a_page_never_hides_a_json_answer_of_the_same_address(tmp_path) -> None:
+    """The page and the data route of one address are kept apart."""
+    cache = Cache(str(tmp_path), enabled=True)
+    client = FakeClient(
+        [FakePage(200, "<html>a place</html>"), FakeResponse(200, {"status": 0})],
+        cache=cache,
+    )
+
+    page = client.request_text("https://example.com/x", provider="amap")
+    body = client.get_json("https://example.com/x", provider="amap")
+
+    assert page.text == "<html>a place</html>"
+    assert body == {"status": 0}
+    assert len(client.fake.calls) == 2
+
+
+def test_a_page_is_tried_again_when_the_server_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server error is tried again on the path of a page."""
+    monkeypatch.setattr(HttpClient, "_backoff", lambda self, attempt: 0.0)
+    client = _client([FakePage(500), FakePage(200, "<html>a place</html>")])
+
+    answer = client.request_text("https://example.com/place")
+
+    assert answer.text == "<html>a place</html>"
+    assert answer.attempts == 2
+    assert len(client.fake.calls) == 2
+
+
+def test_a_page_that_is_too_big_is_not_read() -> None:
+    """A page that is not text is read as an empty answer."""
+    client = _client([FakeResponse(200, {"status": 0})])
+
+    answer = client.request_text("https://example.com/place")
+
+    assert answer.text == ""

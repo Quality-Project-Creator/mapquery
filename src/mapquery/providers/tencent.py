@@ -697,7 +697,7 @@ class TencentProvider(Provider):
 
         if _holds_no_place(page) or (not name and not nearby):
             raise ProviderError(
-                "Tencent found no place for the uid {0}".format(uid),
+                "Tencent found no place for the uid {0}".format(one_line(uid)),
                 ProviderStatus.NOT_FOUND,
             )
         if not name:
