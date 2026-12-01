@@ -20,13 +20,14 @@ from ..models import (
     Coord,
     GeoResult,
     Place,
+    PlaceDetail,
     ProviderError,
     ProviderStatus,
     Route,
 )
 
 # The features a provider can offer.
-FEATURES = ("search", "geocode", "reverse", "route", "district", "weather")
+FEATURES = ("search", "geocode", "reverse", "route", "district", "weather", "detail")
 
 # The region that means the whole country. It is written as an escape, so
 # that the source code stays free of Chinese characters.
@@ -189,6 +190,15 @@ class Provider:
     def weather(self, adcode: str) -> Dict[str, Any]:
         """Return the weather of an area code."""
         raise self.not_supported("weather")
+
+    def detail(self, uid: str) -> PlaceDetail:
+        """Return all the fields of one place, found by its uid.
+
+        The details come from the page of the provider, so they hold
+        more than a data route does: the phone number, the opening
+        hours, the rating, the photos and the reviews.
+        """
+        raise self.not_supported("detail")
 
     def _as_float(self, value: Any, default: float = 0.0) -> float:
         """Return the value as a float. Return the default when it fails."""

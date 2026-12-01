@@ -8,12 +8,34 @@ Two channels:
 Amap works in GCJ-02 and its order is lng,lat, which is the order that the
 tool keeps. Every coordinate that leaves this module is GCJ-02 in
 (lng, lat) order.
+
+The search of the direct channel uses the data route of the page of the
+provider, because the POI search of the data route answers with HTTP 403.
+The details of a place always come from the page of the provider, so they
+work with a key of the user and without one.
 """
 
-from typing import Any, Dict, List, Optional, Set
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
 
-from ..http import is_rate_limited
-from ..models import Channel, Coord, GeoResult, Place, ProviderError, ProviderStatus, Route
+from ..coords import CoordSystem
+from ..hours import is_open_now
+from ..http import is_rate_limited, safe_url
+from ..models import (
+    Channel,
+    Coord,
+    GeoResult,
+    Place,
+    PlaceDetail,
+    ProviderError,
+    ProviderStatus,
+    Route,
+    missing_detail_fields,
+)
+from ..text import dedupe, one_line, to_float
 from .base import ALL_CHINA, Provider
 from .direct_keys import AMAP_FRONTEND_KEY
 
@@ -27,17 +49,46 @@ OFFICIAL_BASE = "https://restapi.amap.com/v3/"
 # only there, the v3 route does not know it.
 OFFICIAL_V4_BASE = "https://restapi.amap.com/v4/"
 
+# The base address of the page of one place. The uid of the place is
+# added to it.
+DETAIL_BASE = "https://www.amap.com/ssr/place/"
+
+# The data route of the page of the provider. It is the search that the
+# page itself uses.
+PAGE_SEARCH_URL = "https://www.amap.com/service/poiInfoPlan"
+
 # The site the direct channel pretends to come from.
 REFERER = "https://www.amap.com/"
 
-# The features of the direct channel. The POI search answers with HTTP 403
-# and the reverse geocode answers with a risk control body, so neither of
-# them works on this channel.
-DIRECT_FEATURES = frozenset({"geocode", "route"})
+# The area code of the whole country. The search of the page of Amap
+# wants an area code, and this one searches everywhere.
+COUNTRY_ADCODE = "100000"
+
+# The name that the title of the page of a place ends with.
+SITE_NAME = "\u9ad8\u5fb7\u5730\u56fe"
+
+# The words that the description of the page of a place uses. They are
+# written as escapes, so that the source code stays free of Chinese
+# characters.
+ADDRESS_WORD = "\u5730\u5740\uff1a"
+PHONE_WORD = "\u7535\u8bdd\uff1a"
+HOURS_WORD = "\u8425\u4e1a\u65f6\u95f4\uff1a"
+
+# The sign that ends one part of the description of the page.
+END_OF_SENTENCE = "\u3002"
+
+# The separator between the parts of the title of the page.
+TITLE_SEPARATOR = " - "
+
+# The features of the direct channel. The POI search of the data route
+# answers with HTTP 403, so the search of the page is used instead. The
+# reverse geocode answers with a risk control body, so it cannot be done
+# on this channel.
+DIRECT_FEATURES = frozenset({"search", "geocode", "route", "detail"})
 
 # The features of the official channel.
 OFFICIAL_FEATURES = frozenset(
-    {"search", "geocode", "reverse", "route", "district", "weather"}
+    {"search", "geocode", "reverse", "route", "district", "weather", "detail"}
 )
 
 # The route modes of the direct channel. Only driving was traced.
@@ -46,6 +97,57 @@ DIRECT_MODES = frozenset({"driving"})
 # The route modes of the official channel. The name of the cycling mode is
 # the one of the provider, "bicycling".
 OFFICIAL_MODES = frozenset({"driving", "walking", "bicycling", "transit"})
+
+# The largest page size of the search of the page of Amap.
+MAX_PAGE_SIZE = 25
+
+# The blocks of the page that hold the data of the place in the JSON-LD
+# format of the web.
+LD_JSON_BLOCK = re.compile(
+    r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.S | re.I,
+)
+
+# The title of the page.
+TITLE_TAG = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+
+# The meta tags of the page. The pattern knows a tag with a quoted value,
+# so that a sign in a value does not end the tag.
+META_TAG = re.compile(r"<meta\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.I)
+
+# The attributes of a tag of the page.
+ATTRIBUTE = re.compile(r"([\w:-]+)\s*=\s*[\"']([^\"']*)[\"']", re.I)
+
+# The signs that separate two phone numbers. The fullwidth signs are
+# written as escapes, so that the source code stays free of Chinese
+# characters.
+PHONE_SEPARATORS = re.compile(r"[;\uff1b,\uff0c]")
+
+# The HTML entities of the pages, and the characters they stand for.
+HTML_ENTITIES = (
+    ("&amp;", "&"),
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", '"'),
+    ("&#39;", "'"),
+)
+
+
+def _unescape(text: str) -> str:
+    """Return the text without the basic HTML entities.
+
+    Only the basic entities are replaced. A full unescape would turn a text
+    such as "&centerX" into a wrong text, because "&cent" is an old HTML
+    entity.
+    """
+    for entity, char in HTML_ENTITIES:
+        text = text.replace(entity, char)
+    return text
+
+
+def _now_stamp() -> str:
+    """Return the current moment as an ISO 8601 stamp in UTC."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class AmapProvider(Provider):
@@ -57,7 +159,7 @@ class AmapProvider(Provider):
 
     # The features that the direct channel cannot do. They all work on
     # the official channel, so they need the key of the user.
-    key_features = frozenset({"search", "reverse", "district", "weather"})
+    key_features = frozenset({"reverse", "district", "weather"})
 
     def channels(self) -> List[Channel]:
         """Return the channels this provider can use."""
@@ -88,9 +190,24 @@ class AmapProvider(Provider):
         limit: int = 10,
     ) -> List[Place]:
         """Search for places. Return a list of places in GCJ-02 order."""
-        if self.active_channel() != Channel.OFFICIAL:
-            raise self.not_supported("search")
+        if self.active_channel() == Channel.OFFICIAL:
+            return self._search_official(keyword, city, near, radius, limit)
+        if near is not None:
+            # The data route of the page of Amap cannot search near a
+            # point. The official channel can do it, with the key of the
+            # user.
+            raise self.not_supported("search with a near filter")
+        return self._search_page(keyword, city, limit)
 
+    def _search_official(
+        self,
+        keyword: str,
+        city: Optional[str],
+        near: Optional[Coord],
+        radius: Optional[float],
+        limit: int,
+    ) -> List[Place]:
+        """Search with the documented WebService API and the key of the user."""
         params: Dict[str, Any] = {
             "keywords": keyword,
             "city": city or ALL_CHINA,
@@ -120,6 +237,54 @@ class AmapProvider(Provider):
         )
         return self.parse_search(body)
 
+    def _search_page(self, keyword: str, city: Optional[str], limit: int) -> List[Place]:
+        """Search with the data route of the page of the provider.
+
+        The data route of the provider answers with HTTP 403, so the search
+        of the direct channel uses the data route of the page of the
+        provider. It needs no key of the user.
+        """
+        adcode = self._adcode_of(city)
+        body = self._page_search(keyword, adcode, limit)
+        places = self.parse_page_search(body)
+        if places or city or adcode != COUNTRY_ADCODE:
+            return places
+
+        # The route of the page cannot search the whole country. It
+        # answers with the area code of the city that the request came
+        # from, so the search is tried again with that code. The retry is
+        # only for a search without a city: a city that the provider does
+        # not know must not answer with the places of another city.
+        found = self._adcode_of_reply(body)
+        if not found or found == adcode:
+            return places
+        body = self._page_search(keyword, found, limit)
+        return self.parse_page_search(body)
+
+    def _page_search(self, keyword: str, adcode: str, limit: int) -> Any:
+        """Call the data route of the page of the provider."""
+        params: Dict[str, Any] = {
+            "keywords": keyword,
+            "city": adcode,
+            "dir": "0",
+            "pagesize": str(max(1, min(int(limit), MAX_PAGE_SIZE))),
+            "pagenum": "1",
+            "addr_poi_merge": "false",
+        }
+        return self.http.get_json(
+            PAGE_SEARCH_URL,
+            params=params,
+            referer=REFERER,
+            provider=self.name,
+        )
+
+    def _adcode_of_reply(self, body: Any) -> str:
+        """Return the area code that the provider used for the request."""
+        if not isinstance(body, dict):
+            return ""
+        data = self._dict(body.get("data"))
+        return one_line(data.get("adcode"))
+
     def parse_search(self, body: Any) -> List[Place]:
         """Turn a place/text or place/around reply into a list of places."""
         self._check_status(body)
@@ -148,6 +313,92 @@ class AmapProvider(Provider):
                 )
             )
         return places
+
+    def parse_page_search(self, body: Any) -> List[Place]:
+        """Turn a reply of the search of the page into a list of places.
+
+        A place of the search of the page has no name of a category. It
+        has the code of the type of the place, such as 050121, and that
+        code is the category of the place.
+        """
+        if not isinstance(body, dict):
+            return []
+        data = self._dict(body.get("data"))
+        rows = data.get("poi_list")
+        if not isinstance(rows, list):
+            return []
+        places: List[Place] = []
+        for entry in rows:
+            if not isinstance(entry, dict):
+                continue
+            location = self._dict(entry.get("location"))
+            lng = to_float(location.get("lng"))
+            lat = to_float(location.get("lat"))
+            if lng is None or lat is None:
+                continue
+            places.append(
+                Place(
+                    name=one_line(entry.get("name")),
+                    address=one_line(entry.get("address")),
+                    lng=lng,
+                    lat=lat,
+                    provider=self.name,
+                    category=one_line(entry.get("typecode")) or None,
+                    uid=one_line(entry.get("id")) or None,
+                    raw=entry,
+                )
+            )
+        return places
+
+    def _adcode_of(self, city: Optional[str]) -> str:
+        """Return the area code of a city.
+
+        The search of the page of Amap wants an area code, such as 110000
+        for Beijing, and not the name of the city. A number is used as it
+        is. A name is asked of the provider. The code of the whole country
+        is used when there is no city and when the provider does not know
+        the name.
+        """
+        name = one_line(city)
+        if not name:
+            return COUNTRY_ADCODE
+        if name.isdigit():
+            return name
+        return self._ask_adcode(name) or COUNTRY_ADCODE
+
+    def _ask_adcode(self, city: str) -> str:
+        """Ask the district route of the direct channel for the code of a city."""
+        params = self._direct_params(
+            {
+                "keywords": city,
+                "subdistrict": "1",
+                "extensions": "all",
+            }
+        )
+        body = self.http.get_json(
+            DIRECT_BASE + "config/district",
+            params=params,
+            referer=REFERER,
+            provider=self.name,
+            headers={"Origin": REFERER},
+        )
+        return self.parse_adcode(body)
+
+    def parse_adcode(self, body: Any) -> str:
+        """Return the area code of the first district of a reply."""
+        if not isinstance(body, dict):
+            return ""
+        districts = body.get("districts")
+        if not isinstance(districts, list):
+            district = body.get("district")
+            districts = [district] if isinstance(district, dict) else []
+        for entry in districts:
+            if not isinstance(entry, dict):
+                continue
+            code = one_line(entry.get("adcode"))
+            if code:
+                return code
+        return ""
 
     # ------------------------------------------------------------------
     # Geocode
@@ -378,6 +629,262 @@ class AmapProvider(Provider):
         )
         self._check_status(body)
         return body
+
+    # ------------------------------------------------------------------
+    # Place detail
+    # ------------------------------------------------------------------
+
+    def detail(self, uid: str) -> PlaceDetail:
+        """Return all the fields of one place, found by its uid.
+
+        The details always come from the page of the provider, so they
+        work with a key of the user and without one.
+        """
+        url = DETAIL_BASE + quote(str(uid), safe="")
+        response = self.http.request_text(
+            url,
+            referer=REFERER,
+            provider=self.name,
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+        return self.parse_detail(response.text, uid, response.url)
+
+    def parse_detail(self, html: str, uid: str, source_url: str = "") -> PlaceDetail:
+        """Turn the page of a place into a place detail.
+
+        The page holds the fields of the place in a JSON-LD block, in its
+        title and in its description. It holds no rating, no reviews, no
+        facilities and no places next to it, so those fields are named in
+        the missing fields of the place.
+        """
+        title = self._title_of(html)
+        business = self._local_business(html)
+        url = source_url or (DETAIL_BASE + quote(str(uid), safe=""))
+        if not business:
+            if self._title_names_place(title):
+                # The page holds a place, but its structure changed and
+                # the fields of the place cannot be read.
+                raise self._parse_error(url)
+            raise ProviderError(
+                "Amap found no place for the uid {0}".format(uid),
+                ProviderStatus.NOT_FOUND,
+            )
+        name = one_line(business.get("name"))
+        if not name:
+            raise self._parse_error(url)
+
+        description = self._meta_description(html)
+        address = self._address_of(business) or self._field_of(description, ADDRESS_WORD)
+        phone = self._phones_of(business) or self._split_phones(
+            self._field_of(description, PHONE_WORD)
+        )
+        hours = self._field_of(description, HOURS_WORD)
+        lng, lat = self._point_of(business)
+        category = self._category_of(title)
+
+        detail = PlaceDetail(
+            provider=self.name,
+            name=name,
+            uid=uid or None,
+            address=address or None,
+            phone=phone,
+            lng=lng,
+            lat=lat,
+            coord_system=CoordSystem.GCJ02,
+            raw_lng=lng,
+            raw_lat=lat,
+            category=category or None,
+            category_tags=[category] if category else [],
+            business_hours=hours or None,
+            open_now=is_open_now(hours),
+            images=self._images_of(business),
+            description=description or None,
+            source_url=url,
+            fetched_at=_now_stamp(),
+            raw={
+                "title": title,
+                "meta_description": description,
+                "local_business": business,
+            },
+        )
+        detail.missing_fields = missing_detail_fields(detail)
+        return detail
+
+    def _parse_error(self, url: str) -> ProviderError:
+        """Return the error for a page of a place that cannot be read."""
+        return ProviderError(
+            "the page of the place changed and its fields could not be read: {0}".format(
+                safe_url(url)
+            ),
+            ProviderStatus.PARSE_ERROR,
+        )
+
+    def _local_business(self, html: str) -> Dict[str, Any]:
+        """Return the object of the place of the page.
+
+        The page holds the object in a JSON-LD block. The block holds the
+        object directly or as a node of a graph. Return an empty dict when
+        the page holds no object of the place.
+        """
+        for item in self._json_ld_objects(html):
+            if self._has_type(item, "LocalBusiness"):
+                return item
+        return {}
+
+    def _json_ld_objects(self, html: str) -> List[Dict[str, Any]]:
+        """Return the objects of the JSON-LD blocks of the page."""
+        objects: List[Dict[str, Any]] = []
+        for block in LD_JSON_BLOCK.findall(html):
+            try:
+                payload = json.loads(block.strip())
+            except ValueError:
+                continue
+            items = payload if isinstance(payload, list) else [payload]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                objects.append(item)
+                graph = item.get("@graph")
+                if isinstance(graph, list):
+                    objects.extend(node for node in graph if isinstance(node, dict))
+        return objects
+
+    @staticmethod
+    def _has_type(item: Dict[str, Any], name: str) -> bool:
+        """Return True when the object has the wanted type."""
+        value = item.get("@type")
+        if isinstance(value, str):
+            return value == name
+        if isinstance(value, list):
+            return name in value
+        return False
+
+    def _address_of(self, business: Dict[str, Any]) -> str:
+        """Return the address of the place.
+
+        The object of the place holds the street and the city of the
+        address. The city comes in front of the street, when the street
+        does not hold it already.
+        """
+        value = business.get("address")
+        if isinstance(value, str):
+            return one_line(value)
+        address = self._dict(value)
+        street = one_line(address.get("streetAddress"))
+        locality = one_line(address.get("addressLocality"))
+        if street and locality and locality not in street:
+            street = locality + street
+        return street
+
+    def _phones_of(self, business: Dict[str, Any]) -> List[str]:
+        """Return the phone numbers of the place."""
+        return self._split_phones(business.get("telephone"))
+
+    def _split_phones(self, value: Any) -> List[str]:
+        """Return the phone numbers of a value. Every number is kept once."""
+        if isinstance(value, list):
+            parts = [one_line(item) for item in value]
+        else:
+            parts = [one_line(part) for part in PHONE_SEPARATORS.split(one_line(value))]
+        return dedupe(parts)
+
+    def _images_of(self, business: Dict[str, Any]) -> List[str]:
+        """Return the addresses of the photos of the place.
+
+        The object of the place holds the photo as a text, as an object
+        with a url, or as a list of both.
+        """
+        value = business.get("image")
+        urls: List[str] = []
+        if isinstance(value, str):
+            urls.append(value)
+        elif isinstance(value, dict):
+            url = value.get("url")
+            if isinstance(url, str):
+                urls.append(url)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    urls.append(item)
+                elif isinstance(item, dict):
+                    url = item.get("url")
+                    if isinstance(url, str):
+                        urls.append(url)
+        return dedupe(urls)
+
+    def _point_of(self, business: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
+        """Return the point of the place, in GCJ-02.
+
+        The object of the place holds the point as a longitude and a
+        latitude. They are GCJ-02 already, so the tool needs no change.
+        """
+        geo = self._dict(business.get("geo"))
+        return (to_float(geo.get("longitude")), to_float(geo.get("latitude")))
+
+    def _title_of(self, html: str) -> str:
+        """Return the title of the page."""
+        match = TITLE_TAG.search(html)
+        if match is None:
+            return ""
+        return one_line(_unescape(match.group(1)))
+
+    def _title_parts(self, title: str) -> List[str]:
+        """Return the parts of the title of the page."""
+        return [part.strip() for part in title.split(TITLE_SEPARATOR) if part.strip()]
+
+    def _category_of(self, title: str) -> str:
+        """Return the category of the place, from the title of the page.
+
+        The title of the page of a place is "name - city - category - site".
+        The category is the part in front of the last one.
+        """
+        parts = self._title_parts(title)
+        if len(parts) < 2:
+            return ""
+        return parts[-2]
+
+    def _title_names_place(self, title: str) -> bool:
+        """Return True when the title of the page names a place."""
+        parts = self._title_parts(title)
+        if len(parts) < 2:
+            return False
+        return parts[-1] == SITE_NAME
+
+    def _meta_description(self, html: str) -> str:
+        """Return the description of the page.
+
+        The meta tag with the name description comes first. The tag with
+        the property og:description is the fallback.
+        """
+        fallback = ""
+        for tag in META_TAG.findall(html):
+            content = self._attribute(tag, "content")
+            if not content:
+                continue
+            if self._attribute(tag, "name").lower() == "description":
+                return one_line(_unescape(content))
+            if self._attribute(tag, "property").lower() == "og:description":
+                fallback = fallback or one_line(_unescape(content))
+        return fallback
+
+    def _field_of(self, description: str, word: str) -> str:
+        """Return the value that follows a word in the description of the page."""
+        index = description.find(word)
+        if index < 0:
+            return ""
+        value = description[index + len(word):]
+        end = value.find(END_OF_SENTENCE)
+        if end >= 0:
+            value = value[:end]
+        return one_line(value)
+
+    @staticmethod
+    def _attribute(tag: str, name: str) -> str:
+        """Return the value of one attribute of a tag of the page."""
+        for match in ATTRIBUTE.finditer(tag):
+            if match.group(1).lower() == name.lower():
+                return match.group(2)
+        return ""
 
     # ------------------------------------------------------------------
     # Small helpers

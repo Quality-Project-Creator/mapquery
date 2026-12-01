@@ -288,16 +288,24 @@ def test_the_amap_v4_body_without_paths_is_no_route() -> None:
 
 
 def test_amap_search_failure_body_is_not_data() -> None:
-    """The recorded 403 body of the POI search must never be read as data."""
+    """The recorded 403 body of the POI search must never be read as data.
+
+    The data route of Amap is still blocked, so the search of the direct
+    channel goes through the page of the provider. The blocked body is
+    never read as places.
+    """
     text = load_fixture_text("amap_search.json")
     assert "403 Forbidden" in text
     body = try_json(text)
     assert body is None or str(body.get("status")) != "1"
 
     provider = make_provider("amap")
-    with pytest.raises(ProviderError) as info:
-        provider.search_places("天安门")
-    assert info.value.status == ProviderStatus.NOT_SUPPORTED
+
+    # The page of the provider is the route of the search now.
+    assert provider.supports("search") is True
+
+    # A body that is not the reply of the page gives no places.
+    assert provider.parse_page_search(body) == []
 
 
 def test_amap_reverse_failure_body_is_not_data() -> None:
@@ -445,9 +453,10 @@ def test_the_direct_channel_has_the_traced_features() -> None:
     amap = make_provider("amap")
     assert amap.supports("geocode") is True
     assert amap.supports("route") is True
-    # The POI search answers with HTTP 403 and the reverse geocode answers
-    # with a risk control body.
-    assert amap.supports("search") is False
+    # The POI search of the data route answers with HTTP 403, so the search
+    # of the direct channel goes through the page of the provider.
+    assert amap.supports("search") is True
+    # The reverse geocode answers with a risk control body.
     assert amap.supports("reverse") is False
 
     tencent = make_provider("tencent")
@@ -455,6 +464,12 @@ def test_the_direct_channel_has_the_traced_features() -> None:
     assert tencent.supports("geocode") is True
     assert tencent.supports("reverse") is True
     assert tencent.supports("route") is True
+
+    # The details of one place come from the page of the provider, so
+    # every provider can do them without a key.
+    assert baidu.supports("detail") is True
+    assert amap.supports("detail") is True
+    assert tencent.supports("detail") is True
 
 
 def test_the_official_channel_has_more_features() -> None:
