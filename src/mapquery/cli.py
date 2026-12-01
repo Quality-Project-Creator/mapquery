@@ -29,6 +29,7 @@ from .models import (
     Coord,
     GeoResult,
     Place,
+    PlaceDetail,
     ProviderError,
     ProviderResult,
     ProviderStatus,
@@ -44,6 +45,7 @@ from .render import (
     render_table,
     render_verbose_details,
 )
+from .text import csv_safe
 
 # The coordinate systems of the convert command.
 SYSTEMS = ("wgs84", "gcj02", "bd09")
@@ -269,6 +271,16 @@ def build_parser() -> argparse.ArgumentParser:
         "weather", parents=[common], help="show the weather of an area code"
     )
     weather.add_argument("adcode", help="the area code, such as 110101")
+
+    detail = commands.add_parser(
+        "detail", parents=[common], help="show all the fields of one place"
+    )
+    detail.add_argument(
+        "provider",
+        choices=list(PROVIDER_NAMES),
+        help="the provider that owns the place",
+    )
+    detail.add_argument("uid", help="the id of the place, such as B000A8VWES")
 
     commands.add_parser(
         "providers", parents=[common], help="show the providers and what they can do"
@@ -504,18 +516,23 @@ def _call_providers(
     providers: Sequence[str],
     feature: str,
     action: Callable[[Provider], Any],
+    channel: Optional[Channel] = None,
 ) -> Dict[str, ProviderResult]:
     """Call every provider at the same time and return the answers.
 
     The order of the answers is the order of the providers, never the
     order in which the calls finished.
+
+    A channel of None lets every provider use the channel that it would
+    use on its own. A channel that is given is used by all of them, for
+    the features that always use the same route.
     """
     tasks: Dict[str, Callable[[], Any]] = {}
     channels: Dict[str, Channel] = {}
     for name in providers:
         provider = get_provider(name, settings.config, settings.http)
         tasks[name] = _make_task(provider, feature, action)
-        channels[name] = provider.active_channel()
+        channels[name] = channel if channel is not None else provider.active_channel()
     results = run_many(tasks, jobs=settings.config.jobs, channels=channels)
     _add_http_state(settings, results)
     return results
@@ -1367,6 +1384,167 @@ def _weather_row(provider: str, item: Dict[str, Any], date: str) -> Dict[str, An
     }
 
 
+def _cmd_detail(args: argparse.Namespace) -> int:
+    """Run the detail command.
+
+    The details of one place come from the page of the provider, so they
+    hold more than a data route does. A uid belongs to one provider, so
+    the provider is named on the command line.
+    """
+    settings = Settings(args)
+    provider_name = args.provider
+    uid = _text_of(args.uid, "uid")
+
+    # A uid belongs to one provider. When the user names the providers,
+    # the provider of the place has to be one of them.
+    selected = _selected_providers(args)
+    if provider_name not in selected:
+        raise UsageError(
+            "the providers list {0} does not contain {1}".format(
+                ", ".join(selected), provider_name
+            )
+        )
+
+    def action(provider: Provider) -> PlaceDetail:
+        return provider.detail(uid)
+
+    # The details always come from the page of the provider, so the
+    # channel of the answer is the direct one, also when the user set a
+    # key of their own.
+    results = _call_providers(
+        settings, [provider_name], "detail", action, channel=Channel.DIRECT
+    )
+
+    details: List[PlaceDetail] = []
+    rows: List[Dict[str, Any]] = []
+    result = results.get(provider_name)
+    if result is not None and result.is_ok:
+        detail = result.data
+        details.append(detail)
+        rows.append(_detail_row(detail))
+
+    columns = ["provider", "name", "address", "phone", "lng", "lat"]
+    extra_columns = [
+        "provider",
+        "category",
+        "business_hours",
+        "open_now",
+        "rating",
+        "rating_count",
+        "avg_cost",
+        "images_count",
+        "review_count",
+    ]
+
+    payload = {
+        "command": "detail",
+        "query": {"provider": provider_name, "uid": uid},
+        "providers": render_status_payload(results),
+        "results": [_detail_dict(detail) for detail in details],
+    }
+
+    fmt = _format_of(args)
+    if fmt == "table":
+        _print_status(args, results)
+        print("")
+        if not rows:
+            # The status line says what happened, so one line is enough.
+            print("No details came back.")
+            return _exit_code(results)
+        print(render_table(rows, columns, "Details"))
+        print("")
+        print(render_table(rows, extra_columns, "Extra"))
+        _print_missing(details)
+        return _exit_code(results)
+
+    if fmt == "csv":
+        csv_columns = columns + extra_columns[1:]
+        print(render_status_line(results), file=sys.stderr)
+        if getattr(args, "verbose", False):
+            print(render_verbose_details(results), file=sys.stderr)
+        print(render_csv(rows, csv_columns))
+        return _exit_code(results)
+
+    return _finish(args, rows, columns, payload, results)
+
+
+def _detail_row(detail: PlaceDetail) -> Dict[str, Any]:
+    """Return one place detail as a row of the table and of the CSV.
+
+    The text of the provider is made safe for a spreadsheet cell, so a
+    name that starts like a formula cannot run as one.
+    """
+    return {
+        "provider": detail.provider,
+        "name": csv_safe(detail.name),
+        "address": csv_safe(detail.address or ""),
+        "phone": csv_safe("; ".join(detail.phone)),
+        "lng": round(detail.lng, 6) if detail.lng is not None else "",
+        "lat": round(detail.lat, 6) if detail.lat is not None else "",
+        "category": csv_safe(detail.category or ""),
+        "business_hours": csv_safe(detail.business_hours or ""),
+        "open_now": _yes_no(detail.open_now),
+        "rating": detail.rating if detail.rating is not None else "",
+        "rating_count": detail.rating_count if detail.rating_count is not None else "",
+        "avg_cost": detail.avg_cost if detail.avg_cost is not None else "",
+        "images_count": len(detail.images),
+        "review_count": len(detail.review_samples),
+    }
+
+
+def _yes_no(value: Optional[bool]) -> str:
+    """Return a yes or a no for the table."""
+    if value is None:
+        return ""
+    return "yes" if value else "no"
+
+
+def _print_missing(details: List[PlaceDetail]) -> None:
+    """Print the fields that the page of the provider did not hold."""
+    if not details:
+        return
+    missing = details[0].missing_fields
+    print("")
+    if missing:
+        print("Missing: {0}".format(", ".join(missing)))
+    else:
+        print("Missing: nothing. The page held every field.")
+
+
+def _detail_dict(detail: PlaceDetail) -> Dict[str, Any]:
+    """Return one place detail as a dict, for the JSON output."""
+    return {
+        "provider": detail.provider,
+        "uid": detail.uid,
+        "name": detail.name,
+        "address": detail.address,
+        "phone": detail.phone,
+        "lng": detail.lng,
+        "lat": detail.lat,
+        "coord_system": str(detail.coord_system) if detail.coord_system else None,
+        "raw_lng": detail.raw_lng,
+        "raw_lat": detail.raw_lat,
+        "category": detail.category,
+        "category_tags": detail.category_tags,
+        "business_hours": detail.business_hours,
+        "open_now": detail.open_now,
+        "rating": detail.rating,
+        "rating_count": detail.rating_count,
+        "avg_cost": detail.avg_cost,
+        "images": detail.images,
+        "review_summary": detail.review_summary,
+        "review_samples": detail.review_samples,
+        "announcement": detail.announcement,
+        "facilities": detail.facilities,
+        "nearby": detail.nearby,
+        "transit": detail.transit,
+        "description": detail.description,
+        "missing_fields": detail.missing_fields,
+        "source_url": detail.source_url,
+        "fetched_at": detail.fetched_at,
+    }
+
+
 def _cmd_providers(args: argparse.Namespace) -> int:
     """Run the providers command."""
     settings = Settings(args)
@@ -1667,6 +1845,8 @@ def _run(args: argparse.Namespace, command: str) -> int:
         return _cmd_district(args)
     if command == "weather":
         return _cmd_weather(args)
+    if command == "detail":
+        return _cmd_detail(args)
     if command == "providers":
         return _cmd_providers(args)
     if command == "config":
