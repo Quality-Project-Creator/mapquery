@@ -45,7 +45,7 @@ from .render import (
     render_table,
     render_verbose_details,
 )
-from .text import csv_safe
+from .text import csv_safe, one_line
 
 # The coordinate systems of the convert command.
 SYSTEMS = ("wgs84", "gcj02", "bd09")
@@ -1476,11 +1476,13 @@ def _detail_row(detail: PlaceDetail, safe: bool = False) -> Dict[str, Any]:
     the row goes into a CSV, so a name that starts like a formula cannot
     run as one. The table shows the text as it is.
     """
-    name = detail.name
-    address = detail.address or ""
-    phone = "; ".join(detail.phone)
-    category = detail.category or ""
-    hours = detail.business_hours or ""
+    # The text of a provider is cleaned once more here. A provider that
+    # forgets to clean it cannot put a control character in the table.
+    name = one_line(detail.name)
+    address = one_line(detail.address or "")
+    phone = one_line("; ".join(detail.phone))
+    category = one_line(detail.category or "")
+    hours = one_line(detail.business_hours or "")
     if safe:
         name = csv_safe(name)
         address = csv_safe(address)

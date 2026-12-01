@@ -362,6 +362,26 @@ def test_a_uid_with_a_control_character_never_reaches_the_terminal() -> None:
         assert "\x1b" not in str(info.value)
 
 
+def test_the_row_of_a_place_never_holds_a_control_character() -> None:
+    """A provider that forgets to clean its text cannot break the table."""
+    from mapquery.cli import _detail_row
+
+    evil = "\x1b[31mRED\x07\x00END"
+    detail = _detail(
+        name=evil,
+        address=evil,
+        phone=[evil],
+        category=evil,
+        business_hours=evil,
+    )
+
+    row = _detail_row(detail)
+
+    for value in row.values():
+        assert "\x1b" not in str(value)
+        assert "\x07" not in str(value)
+
+
 def test_a_provider_that_is_not_in_the_list_is_a_usage_error(
     capsys: pytest.CaptureFixture,
 ) -> None:
