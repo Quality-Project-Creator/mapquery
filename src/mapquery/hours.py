@@ -2,8 +2,9 @@
 
 The opening hours of a place are a text in the page of the provider, such
 as "10:00-22:00" or "周一至周五 07:00-18:00；周六至周日 09:00-20:00". The
-text is read into the days that it names and the time ranges of each of
-those days, and the ranges are compared with the time in China.
+text is read into the days that it names, the period that it holds and
+the time ranges of each of those days, and the ranges are compared with
+the time in China.
 
 Every function is pure. There is no I/O and no network call.
 """
@@ -41,11 +42,14 @@ WEEKDAY_NUMBERS = {
 # The words that mean that the place does not open that day.
 CLOSED_WORDS = (
     "全天关闭",
+    "全天不开放",
     "今日关闭",
     "暂停开放",
     "暂停营业",
     "停止营业",
     "不营业",
+    "不开放",
+    "未开放",
     "闭馆",
     "休息",
     "关闭",
@@ -71,8 +75,23 @@ _DAY = re.compile(
     r"(?:\s*[-~～–—至到]\s*(?:周|星期|礼拜)?([一二三四五六日天1-7]))?"
 )
 
+# The pattern of a period, such as "01/01-11/14" or "11/15". The months
+# and the days are numbers, so the year is the year of the moment.
+_PERIOD = re.compile(
+    r"(?<![:\d])(\d{1,2})\s*/\s*(\d{1,2})"
+    r"(?:\s*[-~～–—至到]\s*(\d{1,2})\s*/\s*(\d{1,2}))?(?![:\d])"
+)
+
 # The characters that hold nothing between two names of days.
 _EMPTY = re.compile(r"^[\s，,、]*$")
+
+# The separators between two parts of a schedule.
+_SEGMENT = re.compile(r"[;；\n]+")
+
+# The words that name a day that is not an ordinary one, such as a
+# holiday. The hours of such a day do not hold for the days of an
+# ordinary week.
+_SPECIAL = re.compile(r"节|假期|期间|平日|工作日|特殊|节假日")
 
 
 def _minutes_of(hour: int, minute: int) -> int:
@@ -105,35 +124,32 @@ def _days_of(matches: List[Any]) -> Set[int]:
     return days
 
 
-def _parts(text: str) -> List[Tuple[Optional[Set[int]], str]]:
-    """Split the text into the days that it names and the text of each.
+def _period_of(text: str) -> Optional[Tuple[int, int, int, int]]:
+    """Return the period that a part of a schedule names.
 
-    Every part is the days of one part of the schedule and the text that
-    belongs to those days. The days of a part are None when the text
-    names no day, so that the part holds for every day of the week.
+    The period is the months and the days that it holds, as
+    (start_month, start_day, end_month, end_day). A part that names one
+    day holds that day only. Return None when the text names no period.
     """
-    matches = list(_DAY.finditer(text))
-    if not matches:
-        return [(None, text)]
+    match = _PERIOD.search(text)
+    if not match:
+        return None
+    start_month, start_day = int(match.group(1)), int(match.group(2))
+    if match.group(3) is None:
+        return (start_month, start_day, start_month, start_day)
+    return (start_month, start_day, int(match.group(3)), int(match.group(4)))
 
-    groups: List[List[Any]] = []
-    for match in matches:
-        if groups and _EMPTY.match(text[groups[-1][1] : match.start()]):
-            # The two names stand next to each other, so they are one
-            # group of days.
-            groups[-1][1] = match.end()
-            groups[-1][2].append(match)
-        else:
-            groups.append([match.start(), match.end(), [match]])
 
-    parts: List[Tuple[Optional[Set[int]], str]] = []
-    head = text[: groups[0][0]]
-    if head.strip():
-        parts.append((None, head))
-    for index, group in enumerate(groups):
-        end = groups[index + 1][0] if index + 1 < len(groups) else len(text)
-        parts.append((_days_of(group[2]), text[group[1] : end]))
-    return parts
+def _in_period(period: Tuple[int, int, int, int], month: int, day: int) -> bool:
+    """Return True when the moment is inside the period."""
+    start_month, start_day, end_month, end_day = period
+    start = (start_month, start_day)
+    end = (end_month, end_day)
+    today = (month, day)
+    if start <= end:
+        return start <= today <= end
+    # The period runs over the end of the year.
+    return today >= start or today <= end
 
 
 def _ranges_of(text: str) -> List[Range]:
@@ -153,6 +169,50 @@ def _ranges_of(text: str) -> List[Range]:
     return ranges
 
 
+def _groups_of(segment: str) -> List[List[Any]]:
+    """Return the groups of days that a part of a schedule names.
+
+    Two names that stand next to each other, such as "周一,周三至周日",
+    are one group.
+    """
+    groups: List[List[Any]] = []
+    for match in _DAY.finditer(segment):
+        if groups and _EMPTY.match(segment[groups[-1][1] : match.start()]):
+            groups[-1][1] = match.end()
+            groups[-1][2].append(match)
+        else:
+            groups.append([match.start(), match.end(), [match]])
+    return groups
+
+
+def _parts(text: str) -> List[Tuple[Optional[Set[int]], str, str]]:
+    """Split the text into the days that it names and the text of each.
+
+    Every part is the days of one part of the schedule, the text that
+    stands in front of those days and the text that follows them. The
+    days of a part are None when the text names no day, so that the part
+    holds for every day of the week.
+    """
+    parts: List[Tuple[Optional[Set[int]], str, str]] = []
+
+    for segment in _SEGMENT.split(text):
+        if not segment.strip():
+            continue
+
+        groups = _groups_of(segment)
+        if not groups:
+            parts.append((None, "", segment))
+            continue
+
+        for index, group in enumerate(groups):
+            end = groups[index + 1][0] if index + 1 < len(groups) else len(segment)
+            start = groups[index - 1][1] if index > 0 else 0
+            lead = segment[start : group[0]]
+            trail = segment[group[1] : end]
+            parts.append((_days_of(group[2]), lead, trail))
+    return parts
+
+
 class _Day:
     """What the text says about one day of a week."""
 
@@ -163,8 +223,14 @@ class _Day:
         self.unclear = False
 
 
-def _schedule(text: Optional[str]) -> Optional[Dict[int, _Day]]:
+def _schedule(
+    text: Optional[str], today: Optional[Tuple[int, int]] = None
+) -> Optional[Dict[int, _Day]]:
     """Return what the text says about every day of a week.
+
+    The today of the moment names the month and the day. A part of a
+    schedule that holds a period only counts when the moment is inside
+    that period. When there is no moment, every part counts.
 
     Return None when the text holds no schedule at all.
     """
@@ -174,27 +240,49 @@ def _schedule(text: Optional[str]) -> Optional[Dict[int, _Day]]:
     days: Dict[int, _Day] = {}
     unclear: Set[int] = set()
 
-    for wanted, part in _parts(str(text)):
+    for wanted, lead, trail in _parts(str(text)):
+        whole = lead + trail
+
         # The words that stop the visitors cut the part of the text that
         # holds the hours of the place.
-        cut = len(part)
+        cut = len(trail)
         stopped = False
         for word in STOP_WORDS:
-            found = part.find(word)
+            found = trail.find(word)
             if found >= 0:
                 cut = min(cut, found)
                 stopped = True
-        hours = part[:cut]
+        hours = trail[:cut]
 
-        closed = any(word in part for word in CLOSED_WORDS)
-        ranges = _ranges_of(hours)
+        closed = any(word in whole for word in CLOSED_WORDS)
+        special = bool(_SPECIAL.search(whole))
         numbers = set(range(7)) if wanted is None else wanted
+
+        if special and wanted is None:
+            # The part is about a holiday, so its hours do not hold for
+            # the days of an ordinary week.
+            continue
+
+        period = _period_of(whole)
+        if period is not None and today is not None:
+            # The part holds a period, so it only counts when the moment
+            # is inside that period.
+            if not _in_period(period, today[0], today[1]):
+                continue
+
+        # The hours can stand before the days or after them. The hours
+        # that follow the days win.
+        ranges = _ranges_of(hours) or _ranges_of(lead)
 
         for number in numbers:
             day = days.setdefault(number, _Day())
             if closed:
                 day.closed = True
-            if ranges:
+            if special:
+                # The hours are about a holiday, so they do not hold for
+                # this day.
+                unclear.add(number)
+            elif ranges:
                 day.ranges.extend(ranges)
             elif stopped or wanted is not None:
                 # The part names days but says nothing that can be read.
@@ -206,7 +294,7 @@ def _schedule(text: Optional[str]) -> Optional[Dict[int, _Day]]:
     # A day is only unclear when nothing else was read about it. The
     # order of the parts of the text must not matter.
     for number in unclear:
-        day = days[number]
+        day = days.setdefault(number, _Day())
         if not day.ranges and not day.closed:
             day.unclear = True
     return days
@@ -249,16 +337,15 @@ def is_open_now(text: Optional[str], now: Optional[datetime] = None) -> Optional
     A text that names the days is the schedule of a week, so a day that
     it does not name is a day that the place is closed.
     """
-    schedule = _schedule(text)
-    if not schedule:
-        return None
-
     if now is None:
         now = now_in_china()
     moment = now.hour * MINUTES_PER_HOUR + now.minute
-    today = now.weekday()
 
-    day = schedule.get(today)
+    schedule = _schedule(text, (now.month, now.day))
+    if not schedule:
+        return None
+
+    day = schedule.get(now.weekday())
     if day is None:
         # The text names the days of a week, and this one is not one of
         # them, so the place is closed that day.

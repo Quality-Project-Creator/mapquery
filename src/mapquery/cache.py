@@ -103,8 +103,10 @@ def _scrub_string(text: str) -> str:
     if "=" not in text:
         return text
     names = "|".join(sorted(SECRET_QUERY_NAMES))
-    pattern = re.compile(r"([?&])(" + names + r")=([^&\s]*)", re.IGNORECASE)
-    return pattern.sub(r"\1\2=" + MASKED_VALUE, text)
+    # A name of a parameter can stand behind an escaped "&", so it is
+    # masked when no letter stands before it.
+    pattern = re.compile(r"(?<![A-Za-z])(" + names + r")=([^&\s]*)", re.IGNORECASE)
+    return pattern.sub(r"\1=" + MASKED_VALUE, text)
 
 
 class Cache:

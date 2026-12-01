@@ -126,6 +126,40 @@ def test_two_ranges_that_are_not_separated_by_a_comma_are_read() -> None:
     assert is_open_now("09:00-12:00/13:00-18:00", afternoon) is True
 
 
+def test_a_period_of_the_hours_is_read() -> None:
+    """A part of a schedule that holds a period only counts inside it."""
+    tuesday = datetime(2026, 12, 1, 10, 0)
+    monday = datetime(2026, 12, 7, 10, 0)
+    summer = datetime(2026, 6, 1, 10, 0)
+
+    text = "11/16-12/31 周二至周日 09:00-16:30开放；11/16-12/31 周一 全天不开放"
+
+    # The moment is inside the period, and it is a Tuesday.
+    assert is_open_now(text, tuesday) is True
+    # The moment is inside the period, and it is a Monday.
+    assert is_open_now(text, monday) is False
+    # The moment is outside the period, so the text says nothing.
+    assert is_open_now(text, summer) is None
+
+
+def test_a_day_that_the_text_closes_with_a_date_is_closed() -> None:
+    """A day that the text closes with a date is closed that day only."""
+    closed_day = datetime(2026, 11, 15, 10, 0)
+    other_day = datetime(2026, 12, 1, 10, 0)
+
+    assert is_open_now("11/15 全天不开放", closed_day) is False
+    assert is_open_now("11/15 全天不开放", other_day) is None
+
+
+def test_the_hours_of_a_holiday_do_not_hold_for_an_ordinary_day() -> None:
+    """The hours of a holiday are not the hours of an ordinary day."""
+    monday = datetime(2026, 12, 7, 10, 0)
+
+    text = "1/1-12/31 周一 全天不开放 劳动节 10:00-20:00开放"
+
+    assert is_open_now(text, monday) is False
+
+
 def test_a_day_that_is_closed_is_never_open() -> None:
     """A day that the text closes is closed, even with hours of its own."""
     tuesday = datetime(2026, 12, 1, 10, 0)

@@ -49,8 +49,12 @@ SECRET_KEYS = {
 SECRET_PARAMS = ("key", "ak", "sk", "sig", "signature", "secret", "token")
 
 # The pattern of such a parameter in a reply.
+# A name of a parameter stands behind a letter in a word such as
+# "monkey", so it is only masked when no letter stands before it. The
+# page of a provider holds the address of the request with an escaped
+# "&" in front of it, so a name can stand behind a digit as well.
 SECRET_PATTERN = re.compile(
-    r"(?i)\b({0})=([^&\"'\s<>]+)".format("|".join(SECRET_PARAMS))
+    r"(?i)(?<![A-Za-z])({0})=([^&\"'\s<>]+)".format("|".join(SECRET_PARAMS))
 )
 
 # The pattern of such a field in a JSON reply.

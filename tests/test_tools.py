@@ -100,6 +100,28 @@ def test_no_fixture_holds_a_full_key() -> None:
         assert TENCENT_FRONTEND_KEY not in text, name
 
 
+def test_no_fixture_holds_a_key_of_a_query_string() -> None:
+    """No recorded reply holds the value of a key of a query string.
+
+    The page of a provider holds the address of the request that it
+    sends itself, and that address can hold a key. The trace scripts
+    mask the value of every key, also the one that stands behind an
+    escaped "&".
+    """
+    import re
+
+    pattern = re.compile(r"(?i)(?<![A-Za-z])(key|ak|sk|sig|secret|token)=([A-Za-z0-9]{16,})")
+
+    for name in sorted(os.listdir(FIXTURES)):
+        path = os.path.join(FIXTURES, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        found = pattern.search(text)
+        assert found is None, "{0} holds a key: {1}".format(name, found.group(0)[:40])
+
+
 def test_no_document_holds_a_full_key_outside_the_two_allowed_places() -> None:
     """Only the two source files may hold a full front-end key."""
     from mapquery.providers.direct_keys import (

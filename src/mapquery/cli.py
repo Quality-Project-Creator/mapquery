@@ -45,7 +45,7 @@ from .render import (
     render_table,
     render_verbose_details,
 )
-from .text import csv_safe, one_line
+from .text import clean_value, csv_safe, one_line
 
 # The coordinate systems of the convert command.
 SYSTEMS = ("wgs84", "gcj02", "bd09")
@@ -1393,7 +1393,9 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     """
     settings = Settings(args)
     provider_name = args.provider
-    uid = _text_of(args.uid, "uid")
+    # The uid is cleaned, so a control character that a user typed never
+    # reaches a message or the output.
+    uid = one_line(_text_of(args.uid, "uid"))
 
     # A uid belongs to one provider. When the user names the providers,
     # the provider of the place has to be one of them.
@@ -1527,8 +1529,12 @@ def _print_missing(details: List[PlaceDetail]) -> None:
 
 
 def _detail_dict(detail: PlaceDetail) -> Dict[str, Any]:
-    """Return one place detail as a dict, for the JSON output."""
-    return {
+    """Return one place detail as a dict, for the JSON output.
+
+    The text of the provider is cleaned once more, so a control
+    character never reaches the output.
+    """
+    return clean_value({
         "provider": detail.provider,
         "uid": detail.uid,
         "name": detail.name,
@@ -1557,7 +1563,7 @@ def _detail_dict(detail: PlaceDetail) -> Dict[str, Any]:
         "missing_fields": detail.missing_fields,
         "source_url": detail.source_url,
         "fetched_at": detail.fetched_at,
-    }
+    })
 
 
 def _cmd_providers(args: argparse.Namespace) -> int:

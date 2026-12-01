@@ -57,6 +57,21 @@ def csv_safe(value: Any) -> str:
     return text
 
 
+def clean_value(value: Any) -> Any:
+    """Return the value without the control characters of its texts.
+
+    A text, a list and a dict are cleaned. Every other value is kept as
+    it is.
+    """
+    if isinstance(value, str):
+        return clean_text(value)
+    if isinstance(value, dict):
+        return {key: clean_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean_value(item) for item in value]
+    return value
+
+
 def dedupe(values: Iterable[Any]) -> List[Any]:
     """Return the values without the ones that are already there."""
     result: List[Any] = []
