@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mapquery"
-version = "0.1.0"
+version = "0.1.1"
 description = "Query Baidu Maps, Amap and Tencent Maps at the same time and compare the answers."
 requires-python = ">=3.9"
 license = { text = "MIT" }
