@@ -5,14 +5,25 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        exclude:
+          # Python 3.9 has no build for Ubuntu 26.04, and ubuntu-latest
+          # points at Ubuntu 26.04 now. The 3.9 job runs on ubuntu-22.04.
+          - os: ubuntu-latest
+            python-version: "3.9"
+        include:
+          - os: ubuntu-22.04
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v4
 
@@ -28,5 +39,5 @@ jobs:
       - name: Run the tests
         run: python -m pytest tests/ -q
 
-      - name: Check that the readmes exist
+      - name: Check that the readmes agree
         run: python tools/check_readmes.py

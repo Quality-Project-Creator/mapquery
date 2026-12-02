@@ -906,6 +906,10 @@ def test_config_set_refuses_to_overwrite_a_broken_file(
     assert path.read_text(encoding="utf-8") == '[amap]\nkey = "abc"def"\n'
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="the rights of a file are not the same on Windows",
+)
 def test_the_config_file_is_only_readable_by_the_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
