@@ -743,6 +743,79 @@ def test_json_before_the_command_and_csv_after_it_stop_the_command(
     assert "--json" in capsys.readouterr().err
 
 
+def test_yaml_and_xml_together_stop_the_command() -> None:
+    """Two formats are a mistake of the user."""
+    with pytest.raises(SystemExit) as info:
+        main(["search", "天安门", "--yaml", "--xml"])
+
+    assert info.value.code == 2
+
+
+def test_the_yaml_output_holds_the_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The YAML output holds the facts of the answer."""
+    place = Place(
+        name="天安门", address="Beijing", lng=116.3975, lat=39.9088, provider="baidu"
+    )
+    fake = FakeProvider("baidu", places=[place])
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--yaml", "search", "天安门"])
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert 'command: "search"' in text
+    assert 'name: "天安门"' in text
+
+
+def test_the_xml_output_holds_the_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The XML output holds the facts of the answer."""
+    place = Place(
+        name="天安门", address="Beijing", lng=116.3975, lat=39.9088, provider="baidu"
+    )
+    fake = FakeProvider("baidu", places=[place])
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    code = main(["--xml", "search", "天安门"])
+
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "<mapquery>" in text
+    assert "<name>天安门</name>" in text
+
+
+def test_the_status_line_of_a_markup_file_goes_to_the_error_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The file stays clean, because the status line goes to the errors."""
+    place = Place(
+        name="天安门", address="Beijing", lng=116.3975, lat=39.9088, provider="baidu"
+    )
+    fake = FakeProvider("baidu", places=[place])
+
+    def fake_get_provider(name: str, config: Any, http: Any, channel: Any = None) -> Any:
+        return fake
+
+    monkeypatch.setattr("mapquery.cli.get_provider", fake_get_provider)
+
+    main(["--yaml", "search", "天安门"])
+
+    captured = capsys.readouterr()
+    assert "baidu: ok" not in captured.out
+    assert "baidu: ok" in captured.err
+
+
 # ----------------------------------------------------------------------
 # The verbose mode and the state of the request
 # ----------------------------------------------------------------------

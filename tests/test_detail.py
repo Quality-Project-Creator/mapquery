@@ -396,6 +396,39 @@ def test_a_uid_with_a_control_character_never_reaches_the_terminal() -> None:
         assert "\x1b" not in str(info.value)
 
 
+def test_the_prose_of_a_place_is_printed_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A text that a provider wrote in prose is printed as one line.
+
+    The text is not put into a table, because a table breaks a long text
+    into lines that cannot be read.
+    """
+    hours = "周一,周三至周日 09:00-17:00；周二 全天关闭"
+    detail = _detail(name="首都博物馆", business_hours=hours, open_now=False)
+    _patch_provider(monkeypatch, FakeDetailProvider(detail))
+
+    main(["detail", "amap", "B000A76B0A"])
+
+    text = capsys.readouterr().out
+    assert "Text:" in text
+    assert "  business_hours: {0}".format(hours) in text
+
+
+def test_the_table_of_a_place_does_not_carry_the_prose(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The table holds the short facts, the text has its own place."""
+    detail = _detail(name="首都博物馆", business_hours="10:00-22:00")
+    _patch_provider(monkeypatch, FakeDetailProvider(detail))
+
+    main(["detail", "amap", "B000A76B0A"])
+
+    text = capsys.readouterr().out
+    table = text.split("Text:")[0]
+    assert "business_hours" not in table
+
+
 def test_the_row_of_a_place_never_holds_a_control_character() -> None:
     """A provider that forgets to clean its text cannot break the table."""
     from mapquery.cli import _detail_row

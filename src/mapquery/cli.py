@@ -51,6 +51,14 @@ from .text import clean_value, csv_safe, one_line
 # The coordinate systems of the convert command.
 SYSTEMS = ("wgs84", "gcj02", "bd09")
 
+# The formats that are written to a file. The status line goes to the
+# error output for them, so the file stays clean.
+FILE_FORMATS = ("csv", "yaml", "xml")
+
+# The fields of a place that the provider wrote in prose. They are printed
+# as they are, under the tables of the detail command.
+TEXT_FIELDS = ("business_hours", "description", "review_summary", "announcement")
+
 # The route modes of the command and the name that every provider uses.
 # The name of the cycling mode is the one of the provider, "bicycling".
 ROUTE_MODES: Dict[str, Dict[str, str]] = {
@@ -140,6 +148,20 @@ def _global_options() -> argparse.ArgumentParser:
         action="store_true",
         default=argparse.SUPPRESS,
         help="print the answer as CSV",
+    )
+    formats.add_argument(
+        "--yaml",
+        dest="yaml",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="print the answer as YAML",
+    )
+    formats.add_argument(
+        "--xml",
+        dest="xml",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="print the answer as XML",
     )
     parser.add_argument(
         "--jobs",
@@ -354,13 +376,13 @@ def _format_of(args: argparse.Namespace) -> str:
     format that is given before the command and one that is given after
     it are caught too.
     """
-    chosen = [
-        name for name in ("json", "table", "csv") if getattr(args, name, False)
-    ]
+    formats = ("json", "table", "csv", "yaml", "xml")
+    chosen = [name for name in formats if getattr(args, name, False)]
     if len(chosen) > 1:
         raise UsageError(
-            "use only one of --json, --table and --csv, not {0}".format(
-                " and ".join("--" + name for name in chosen)
+            "use only one of {0}, not {1}".format(
+                ", ".join("--" + name for name in formats),
+                " and ".join("--" + name for name in chosen),
             )
         )
     if chosen:
@@ -708,8 +730,8 @@ def _finish(
             print(line)
         return _exit_code(results) if exit_code is None else exit_code
 
-    if fmt == "csv":
-        # The CSV goes to the standard output, so the status line goes to
+    if fmt in FILE_FORMATS:
+        # The file goes to the standard output, so the status line goes to
         # the error output. That keeps the file clean.
         print(render_status_line(results), file=sys.stderr)
         if getattr(args, "verbose", False):
@@ -1555,7 +1577,6 @@ def _cmd_detail(args: argparse.Namespace) -> int:
     extra_columns = [
         "provider",
         "category",
-        "business_hours",
         "open_now",
         "rating",
         "rating_count",
@@ -1582,6 +1603,7 @@ def _cmd_detail(args: argparse.Namespace) -> int:
         print(render_table(rows, columns, "Details"))
         print("")
         print(render_table(rows, extra_columns, "Extra"))
+        _print_text(details)
         _print_missing(details)
         return _exit_code(results)
 
@@ -1640,6 +1662,32 @@ def _yes_no(value: Optional[bool]) -> str:
     if value is None:
         return ""
     return "yes" if value else "no"
+
+
+def _print_text(details: List[PlaceDetail]) -> None:
+    """Print the prose of the place as the provider wrote it.
+
+    A text that a provider wrote in prose is printed as it is. It is not
+    taken apart and it is not put into a table, because a table breaks a
+    long text into lines that cannot be read. The opening hours of a
+    museum, such as "周一,周三至周日 09:00-17:00；周二 全天关闭", is one
+    line here and one value in the file formats.
+    """
+    if not details:
+        return
+
+    lines: List[str] = []
+    for field in TEXT_FIELDS:
+        value = getattr(details[0], field, None)
+        if value:
+            lines.append("  {0}: {1}".format(field, value))
+    if not lines:
+        return
+
+    print("")
+    print("Text:")
+    for line in lines:
+        print(line)
 
 
 def _print_missing(details: List[PlaceDetail]) -> None:
