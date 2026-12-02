@@ -1,13 +1,13 @@
-# mapquery — Plan (v0.1.0)
+# mapquery — Plan (v0.1.1)
 
 A command-line tool that queries **Baidu Maps**, **Amap (Gaode)** and **Tencent Maps** at the
 same time, converts the three different answers into one common shape, and shows them side by side.
 
-- Version: `0.1.0`
+- Version: `0.1.1`
 - Language: Python 3.9+
 - Interface language: English only (simple English, short sentences)
 - Package: `mapquery` · CLI command: `mapq`
-- Repo root: `/workspace/mapquery` (git repository, tagged `v0.1.0`)
+- Repo root: `/workspace/mapquery` (git repository, tagged `v0.1.1`)
 
 ---
 
@@ -251,6 +251,7 @@ dropped.
 ```
 --providers baidu,amap,tencent     # pick which providers to call
 --json / --table / --csv           # output format (default: table)
+--yaml / --xml                     # the same facts as the JSON, in YAML or in XML
 --jobs N                           # worker threads (default 8)
 --timeout S                        # per-request timeout (default 10)
 --retries N                        # retry attempts (default 2)
@@ -326,6 +327,7 @@ correctly is the actual job.
     ├── test_providers.py
     ├── test_readme.py
     ├── test_render.py
+    ├── test_render_markup.py
     ├── test_tools.py
     ├── test_detail_amap.py
     ├── test_detail_baidu.py
@@ -410,6 +412,15 @@ chore: release v0.1.0
 docs: say that the opening hours are read from the text of the provider
 ```
 
+The v0.1.1 commits add the markup formats and the direct output of the prose:
+
+```
+feat: add the yaml and the xml output formats
+feat: wire the markup formats into the commands and print the prose of a place as it is
+docs: tell about the markup formats and the text of a place
+chore: release v0.1.1
+```
+
 The search of Amap without a key is part of the commit of the page readers, because it uses
 the same route of the page of Amap.
 
@@ -446,7 +457,7 @@ fixtures. Nothing comes from a map web page.
 
 ---
 
-## 12. Out of scope for v0.1.0
+## 12. Out of scope for v0.1.1
 
 - Map rendering and any kind of Web UI.
 - Running the JavaScript of a page. The pages that are read are rendered on the server, so

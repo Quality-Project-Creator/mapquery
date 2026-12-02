@@ -387,6 +387,16 @@ The fields that the page did not hold are named under the table, so you
 know what the provider did not say. The JSON output holds every field,
 including the photos, the reviews and the places next to it.
 
+A text that the provider wrote in prose is printed as it is, under the
+tables. The opening hours of a museum are one line there, and not a cell
+of the table that breaks it into pieces that cannot be read:
+
+```
+Text:
+  business_hours: 周一,周三至周日 09:00-17:00；周二 全天关闭
+  description: 首都博物馆。地址：复兴门外大街16号。电话：010-63370491。营业时间：周一,周三至周日 09:00-17:00；周二 全天关闭
+```
+
 ### `mapq convert --from <system> --to <system> <lng,lat>`
 
 Change a point from one coordinate system to another. This one is local,
@@ -470,6 +480,17 @@ environment variable `MAPQUERY_CACHE_DIR`, or turn it off with `--no-cache`.
 | Table | `--table` (the default) | The status line and the table go to the standard output. |
 | JSON | `--json` | The status of every provider is under the `providers` key. |
 | CSV | `--csv` | The rows go to the standard output. The status line goes to the error output, so the file stays clean. |
+| YAML | `--yaml` | The same facts as the JSON, in YAML. The status line goes to the error output. |
+| XML | `--xml` | The same facts as the JSON, in XML. The status line goes to the error output. |
+
+The table is the default, and it stays the default. The table is for a
+human who reads the answer in a terminal. The other four formats are for
+a file that another program reads.
+
+A value that a provider wrote in prose, such as the opening hours of a
+museum, stays one value in every format. The YAML and the XML formats
+quote it, so a value that holds a colon, a dash or a line break never
+becomes two values.
 
 ```bash
 mapq search 天安门 --city 北京 --json
@@ -496,7 +517,7 @@ mapq search 天安门 --json
 ```
 
 Only one format can be used. `--json` together with `--csv` stops the
-command with the exit code 2.
+command with the exit code 2. The same goes for `--yaml` and `--xml`.
 
 Other global options:
 
@@ -857,6 +878,7 @@ mapquery/
     ├── test_providers.py
     ├── test_readme.py
     ├── test_render.py
+    ├── test_render_markup.py         # the yaml and the xml formats
     ├── test_tools.py
     ├── test_detail_amap.py
     ├── test_detail_baidu.py

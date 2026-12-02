@@ -341,6 +341,14 @@ id 属于某一家服务商，所以命令行上要写明是哪一家。高德�
 
 页面没有给出的字段会在表格下面列出来，你就能知道服务商没有说什么。JSON 输出里是全部字段，包括图片、评论和附近的地点。
 
+服务商用自然语言写的文字，会在表格下面原样打印出来。博物馆的营业时间在那里是一整行，而不是被表格拆成几段读不出来的碎片：
+
+```
+Text:
+  business_hours: 周一,周三至周日 09:00-17:00；周二 全天关闭
+  description: 首都博物馆。地址：复兴门外大街16号。电话：010-63370491。营业时间：周一,周三至周日 09:00-17:00；周二 全天关闭
+```
+
 ### `mapq convert --from <system> --to <system> <lng,lat>`
 
 把一个点从一种坐标系换到另一种。这一步是纯本地的，永远可用，从不联网。
@@ -417,6 +425,12 @@ tencent: ok (direct, cached, 3 ms)
 | 表格 | `--table`（默认） | 状态行和表格都走标准输出。 |
 | JSON | `--json` | 每个服务商的状态放在 `providers` 键下面。 |
 | CSV | `--csv` | 数据行走标准输出。状态行走错误输出，文件保持干净。 |
+| YAML | `--yaml` | 和 JSON 同样的事实，写成 YAML。状态行走错误输出。 |
+| XML | `--xml` | 和 JSON 同样的事实，写成 XML。状态行走错误输出。 |
+
+表格是默认格式，也一直是默认格式。表格是给在终端里读答案的人用的，另外四种格式是给别的程序读文件用的。
+
+服务商用自然语言写的值，比如博物馆的营业时间，在每一种格式里都还是一个值。YAML 和 XML 会给它加引号，所以含冒号、破折号或者换行的值不会被拆成两个。
 
 ```bash
 mapq search 天安门 --city 北京 --json
@@ -434,7 +448,7 @@ mapq --json search 天安门
 mapq search 天安门 --json
 ```
 
-只能选一种格式。`--json` 和 `--csv` 同时使用会让命令以退出码 2 停下。
+只能选一种格式。`--json` 和 `--csv` 同时使用会让命令以退出码 2 停下。`--yaml` 和 `--xml` 同理。
 
 其他全局参数：
 
@@ -709,6 +723,7 @@ mapquery/
     ├── test_providers.py
     ├── test_readme.py
     ├── test_render.py
+    ├── test_render_markup.py         # the yaml and the xml formats
     └── test_tools.py
     ├── test_detail_amap.py
     ├── test_detail_baidu.py
