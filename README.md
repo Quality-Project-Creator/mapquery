@@ -218,12 +218,16 @@ Search for places.
 mapq search 天安门 --city 北京 --limit 3
 ```
 
-Options: `--city`, `--near lng,lat`, `--radius M`, `--limit N`.
+Options: `--city`, `--near lng,lat`, `--radius M`, `--limit N`, `--types LIST`.
 
 With `--near` the tool also shows the distance from that point. A nearby
 search is not possible on the direct channel of Baidu, of Amap and of
 Tencent, so those three report `not_supported` and the other providers
 still answer. With a key of your own, Amap can do it.
+
+With `--types` the tool keeps only the places that are of one of the
+wanted types, such as `--types 景点,博物馆`. The
+[next section](#the-type-filter) explains how the filter decides.
 
 A search without a keyword, a geocode without an address, an empty
 `--city` and an empty `--providers` are usage mistakes. The tool stops
@@ -340,7 +344,10 @@ the same place, and measures the distance between the providers. The
 mapq compare 天安门 --city 北京 --limit 5
 ```
 
-Options: `--city`, `--near lng,lat`, `--radius M`, `--limit N`.
+Options: `--city`, `--near lng,lat`, `--radius M`, `--limit N`, `--types LIST`.
+
+The `--types` filter works here too. The places that it drops are not
+compared, so the clusters hold only the wanted types.
 
 ### `mapq detail <provider> <uid>`
 
@@ -612,6 +619,45 @@ square.
 
 ---
 
+## The type filter
+
+Every provider uses its own words for the type of a place. Baidu calls a
+museum "旅游景点;博物馆", Tencent calls it "文化场馆:博物馆" and Amap
+gives the code of the type, such as "140100", on the direct channel. A
+filter that asked every provider for a type in its own way would ask
+three different questions, and the answers could not be compared.
+
+So the filter works on the words that the provider itself gave:
+
+- a place is kept when one of the wanted words is in its category,
+- or when one of the wanted words is in its name.
+
+```bash
+mapq search 博物馆 --city 北京 --types 博物馆 --limit 5
+```
+
+```
+Types: 博物馆
+  baidu: 5 of 10 places match, 5 dropped
+  amap: 2 of 10 places match, 8 dropped
+  tencent: 2 of 10 places match, 8 dropped
+```
+
+The filter never invents a place and it never changes a place. A place
+that the provider gave without a category and without a name is dropped,
+because there is nothing to match it on, and the count of those is in the
+report.
+
+Amap gives the code of the type on the direct channel, so the filter
+matches the name of the place there. With a key of your own, Amap gives
+the words of the type, and the category matches as well.
+
+A run that had a filter and that kept no place at all gives the exit
+code 1, the same code as a run where every provider failed. The status
+line tells the two apart.
+
+---
+
 ## The details of a place
 
 A data route gives the name of a place, its address and its point. That
@@ -779,6 +825,7 @@ mapquery/
 │   ├── cache.py                    # the small disk cache
 │   ├── engine.py                   # the thread pool and the fan out
 │   ├── compare.py                  # the clusters, the consensus and the spread
+│   ├── filters.py                  # the filter on the types of the places
 │   ├── hours.py                    # the opening hours and "is it open now"
 │   ├── text.py                     # the text of a provider, made safe to show
 │   ├── render.py                   # the table, the JSON and the CSV
@@ -802,6 +849,7 @@ mapquery/
     ├── test_compare.py
     ├── test_config.py
     ├── test_detail.py              # the model, the hours, the text and the command
+    ├── test_filters.py             # the filter on the types of the places
     ├── test_coords.py
     ├── test_engine.py
     ├── test_http.py

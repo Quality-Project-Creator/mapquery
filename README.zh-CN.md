@@ -202,9 +202,11 @@ jobs = 8
 mapq search 天安门 --city 北京 --limit 3
 ```
 
-可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`。
+可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`、`--types LIST`。
 
 带上 `--near` 时，工具还会显示到该点的距离。百度、高德和腾讯的直连通道不支持周边检索，所以这三家会报 `not_supported`，其他服务商照常返回。配上你自己的 Key 之后，高德可以支持。
+
+带上 `--types` 时，工具只保留属于所给类型的地点，比如 `--types 景点,博物馆`。过滤是怎么判断的，见[下一节](#类型过滤)。
 
 空关键词、空地址、空 `--city`、空 `--providers` 都是用法错误。工具会在调用任何服务商之前就以退出码 2 停下，并说明哪里不对。
 
@@ -303,7 +305,9 @@ baidu: ok (direct, 11 ms) | amap: ok (direct, 9 ms) | tencent: ok (direct, 3604 
 mapq compare 天安门 --city 北京 --limit 5
 ```
 
-可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`。
+可选参数：`--city`、`--near lng,lat`、`--radius M`、`--limit N`、`--types LIST`。
+
+`--types` 过滤在这里同样有效。被过滤掉的地点不参与比较，所以归组里只有所给的类型。
 
 ### `mapq detail <provider> <uid>`
 
@@ -521,6 +525,34 @@ BD-09 是在 GCJ-02 之上再叠一层偏移。两者加起来能把一个点挪
 
 ---
 
+## 类型过滤
+
+每家服务商对"地点类型"的说法都不一样。百度把博物馆写成 "旅游景点;博物馆"，腾讯写成 "文化场馆:博物馆"，高德在直连通道上给的是类型代码，比如 "140100"。如果过滤各家都按自己的说法去问，等于问了三个不同的问题，答案没法比较。
+
+所以过滤只用服务商自己给的那几个词：
+
+- 想要的词出现在类别里，就留下这个地点；
+- 或者想要的词出现在名称里，也留下。
+
+```bash
+mapq search 博物馆 --city 北京 --types 博物馆 --limit 5
+```
+
+```
+Types: 博物馆
+  baidu: 5 of 10 places match, 5 dropped
+  amap: 2 of 10 places match, 8 dropped
+  tencent: 2 of 10 places match, 8 dropped
+```
+
+过滤不会凭空造出地点，也不会改动地点。服务商给的地点既没有类别也没有名称的会被丢掉，因为没有东西可以拿来匹配；这类地点的数量会写进报告里。
+
+高德在直连通道上给的是类型代码，所以过滤在高德那边靠名称命中。配上你自己的 Key 之后，高德给出的是类型的文字，类别也能命中。
+
+带过滤、但一个地点都没留下的运行，退出码是 1，和"所有服务商都失败"的退出码一样。状态行能把两者分开。
+
+---
+
 ## 单个地点的详情
 
 数据接口给出地点的名称、地址和坐标。这足够拿来比较各家，但不足以回答一个人真正会问的问题：现在营业吗，人均多少钱，电话号码是多少，评论里说了什么。
@@ -645,6 +677,7 @@ mapquery/
 │   ├── cache.py                    # the small disk cache
 │   ├── engine.py                   # the thread pool and the fan out
 │   ├── compare.py                  # the clusters, the consensus and the spread
+│   ├── filters.py                  # the filter on the types of the places
 │   ├── hours.py                    # the opening hours and "is it open now"
 │   ├── text.py                     # the text of a provider, made safe to show
 │   ├── render.py                   # the table, the JSON and the CSV
@@ -668,6 +701,7 @@ mapquery/
     ├── test_compare.py
     ├── test_config.py
     ├── test_detail.py              # the model, the hours, the text and the command
+    ├── test_filters.py             # the filter on the types of the places
     ├── test_coords.py
     ├── test_engine.py
     ├── test_http.py

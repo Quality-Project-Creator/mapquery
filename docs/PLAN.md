@@ -208,7 +208,7 @@ never fakes a result.
 
 ```
 mapq search <keyword>              # POI search
-      [--city CITY] [--near lng,lat] [--radius M] [--limit N]
+      [--city CITY] [--near lng,lat] [--radius M] [--limit N] [--types LIST]
 
 mapq geocode <address>             # address -> coordinates
       [--city CITY]
@@ -225,7 +225,7 @@ mapq detail <provider> <uid>       # every field that the page of the provider h
       # the uid comes from the search of the same provider
 
 mapq compare <keyword>             # headline feature: query all three, diff the answers
-      [--city CITY] [--near lng,lat] [--radius M]
+      [--city CITY] [--near lng,lat] [--radius M] [--types LIST]
 
 mapq convert --from <sys> --to <sys> <lng,lat>   # wgs84 | gcj02 | bd09
 
@@ -236,10 +236,15 @@ mapq providers                     # config status + capability matrix
 mapq config show|set|init          # manage API keys
 ```
 
-**No `--types` filter.** The plan first listed one. It is not part of this version:
-a types filter needs a search endpoint that takes a type parameter, and the only Amap search
-route is blocked (HTTP 403) on the direct channel, so the filter cannot work for all three
-providers yet. It stays out until every provider has a search route that answers.
+**The `--types` filter came with v0.1.0.** The plan of v0.0.1 left it out, because a types filter
+needs a search route that answers, and the only search route of Amap was blocked (HTTP 403)
+on the direct channel. Since the search of Amap goes through the page of Amap now, the filter
+works for all three providers.
+
+The filter keeps the places whose category or whose name holds one of the wanted words, because
+every provider writes the type of a place in its own way. It never invents a place and it never
+changes one. The command says how many places of every provider matched and how many were
+dropped.
 
 ### 5.2 Global flags
 
@@ -291,6 +296,7 @@ correctly is the actual job.
 │   ├── cache.py                    # small disk cache for repeated queries
 │   ├── engine.py                   # thread pool, fan-out, merge, partial failure
 │   ├── compare.py                  # clustering + consensus + spread
+│   ├── filters.py                  # the filter on the types of the places
 │   ├── hours.py                    # the opening hours and "is it open now"
 │   ├── render.py                   # table / json / csv output
 │   └── providers/
@@ -312,6 +318,7 @@ correctly is the actual job.
     ├── test_compare.py
     ├── test_config.py
     ├── test_detail.py              # the model, the hours, the text and the command
+    ├── test_filters.py             # the filter on the types of the places
     ├── test_coords.py
     ├── test_engine.py
     ├── test_http.py
@@ -396,6 +403,7 @@ feat: add the model of a place, the opening hours and the text helpers
 feat: let the http layer read the pages of the providers
 feat: add the page readers of the three providers
 feat: add the detail command
+feat: add the filter on the types of the places
 test: add the fixtures of the pages and the tests of the details
 docs: tell about the details of a place
 chore: release v0.1.0

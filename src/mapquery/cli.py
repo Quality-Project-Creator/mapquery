@@ -23,6 +23,7 @@ from .compare import compare_places
 from .config import DEFAULT_CONFIG_PATH, Config, ConfigFileError, read_config_file
 from .coords import CoordSystem, convert, haversine_m
 from .engine import run_many
+from .filters import filter_places, parse_types
 from .http import HttpClient
 from .models import (
     Channel,
@@ -198,6 +199,11 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--near", metavar="LNG,LAT", help="a point to measure from")
     search.add_argument("--radius", type=float, help="the radius in metres")
     search.add_argument("--limit", type=int, default=10, help="how many places to show")
+    search.add_argument(
+        "--types",
+        metavar="LIST",
+        help="keep only the places of these types, such as 景点,博物馆",
+    )
 
     geocode = commands.add_parser(
         "geocode", parents=[common], help="turn an address into a point"
@@ -246,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--near", metavar="LNG,LAT", help="a point to measure from")
     compare.add_argument("--radius", type=float, help="the radius in metres")
     compare.add_argument("--limit", type=int, default=10, help="how many places to show")
+    compare.add_argument(
+        "--types",
+        metavar="LIST",
+        help="keep only the places of these types, such as 景点,博物馆",
+    )
 
     convert_parser = commands.add_parser(
         "convert", parents=[common], help="change a point from one system to another"
@@ -444,6 +455,88 @@ def _limit_of(args: argparse.Namespace) -> int:
     return int(limit)
 
 
+def _types_of(args: argparse.Namespace) -> List[str]:
+    """Return the wanted type words of the command.
+
+    An empty entry in the list is a mistake of the user, so the command
+    stops before it calls a provider.
+    """
+    text = getattr(args, "types", None)
+    if text is None:
+        return []
+    try:
+        return parse_types(text)
+    except ValueError as exc:
+        raise UsageError(str(exc))
+
+
+def _filter_by_types(
+    results: Dict[str, ProviderResult],
+    providers: Sequence[str],
+    words: Sequence[str],
+) -> Tuple[Dict[str, List[Place]], List[Dict[str, Any]]]:
+    """Keep the places that are of the wanted types.
+
+    The same words are used for every provider. Every provider has its
+    own words for the type of a place, so the report says how many
+    places of every provider matched and how many were dropped.
+    """
+    places: Dict[str, List[Place]] = {}
+    report: List[Dict[str, Any]] = []
+    for name in providers:
+        result = results.get(name)
+        if result is None or not result.is_ok:
+            continue
+        kept, dropped, without = filter_places(result.data, words)
+        places[name] = kept
+        report.append(
+            {
+                "provider": name,
+                "matched": len(kept),
+                "returned": len(result.data),
+                "dropped": dropped,
+                "without_type": without,
+            }
+        )
+    return places, report
+
+
+def _type_lines(words: Sequence[str], report: List[Dict[str, Any]]) -> List[str]:
+    """Return the lines that say what the type filter did."""
+    if not words:
+        return []
+    lines = ["Types: {0}".format(", ".join(words))]
+    for row in report:
+        line = "  {0}: {1} of {2} places match, {3} dropped".format(
+            row["provider"], row["matched"], row["returned"], row["dropped"]
+        )
+        if row["without_type"]:
+            line += " ({0} had no category and no name)".format(row["without_type"])
+        lines.append(line)
+    return lines
+
+
+def _type_payload(words: Sequence[str], report: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return the work of the type filter as data, for the JSON output."""
+    return {
+        "words": list(words),
+        "providers": {row["provider"]: row for row in report},
+    }
+
+
+def _exit_code_of_types(places: Dict[str, List[Place]]) -> int:
+    """Return the exit code of a run that had a type filter.
+
+    The code is 0 when at least one provider answered with a place of
+    the wanted types. It is 1 when no place of the wanted types was
+    left.
+    """
+    for name in places:
+        if places[name]:
+            return 0
+    return 1
+
+
 def _place_dict(place: Place) -> Dict[str, Any]:
     """Return one place as a dict, for the JSON output."""
     return {
@@ -591,14 +684,19 @@ def _finish(
     payload: Dict[str, Any],
     results: Dict[str, ProviderResult],
     exit_code: Optional[int] = None,
+    notes: Optional[Sequence[str]] = None,
 ) -> int:
     """Print the answer and return the exit code.
 
     The exit code is 0 when a provider answered and 1 when none of them
     did. A command that has its own rule, like the matrix, gives the code
     that it wants.
+
+    The extra lines are printed under the table, and in the error output
+    when the answer is written as a file.
     """
     fmt = _format_of(args)
+    extra = list(notes or [])
 
     if fmt == "table":
         _print_status(args, results)
@@ -606,6 +704,8 @@ def _finish(
         print(render_result(rows, columns, payload, fmt))
         if not rows and not all(result.is_ok for result in results.values()):
             print("No provider could answer with data.")
+        for line in extra:
+            print(line)
         return _exit_code(results) if exit_code is None else exit_code
 
     if fmt == "csv":
@@ -614,6 +714,8 @@ def _finish(
         print(render_status_line(results), file=sys.stderr)
         if getattr(args, "verbose", False):
             print(render_verbose_details(results), file=sys.stderr)
+        for line in extra:
+            print(line, file=sys.stderr)
     elif getattr(args, "verbose", False):
         print(render_status_line(results), file=sys.stderr)
         print(render_verbose_details(results), file=sys.stderr)
@@ -636,6 +738,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
     limit = _limit_of(args)
     near = _point_of(args.near, "the near point") if args.near else None
     radius = args.radius
+    types = _types_of(args)
 
     def action(provider: Provider) -> List[Place]:
         return provider.search_places(
@@ -644,12 +747,11 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
     results = _call_providers(settings, providers, "search", action)
 
+    places, type_report = _filter_by_types(results, providers, types)
+
     rows: List[Dict[str, Any]] = []
     for name in providers:
-        result = results.get(name)
-        if result is None or not result.is_ok:
-            continue
-        for place in result.data:
+        for place in places.get(name, []):
             row: Dict[str, Any] = {
                 "provider": name,
                 "name": place.name,
@@ -676,15 +778,26 @@ def _cmd_search(args: argparse.Namespace) -> int:
             "limit": limit,
             "near": list(near) if near else None,
             "radius": radius,
+            "types": types,
         },
         "providers": render_status_payload(results),
         "results": {
-            name: [_place_dict(place) for place in results[name].data]
+            name: [_place_dict(place) for place in places[name]]
             for name in providers
-            if name in results and results[name].is_ok
+            if name in places
         },
+        "type_filter": _type_payload(types, type_report),
     }
-    return _finish(args, rows, columns, payload, results)
+    exit_code = _exit_code_of_types(places) if types else None
+    return _finish(
+        args,
+        rows,
+        columns,
+        payload,
+        results,
+        exit_code=exit_code,
+        notes=_type_lines(types, type_report),
+    )
 
 
 def _cmd_geocode(args: argparse.Namespace) -> int:
@@ -1023,6 +1136,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     limit = _limit_of(args)
     near = _point_of(args.near, "the near point") if args.near else None
     radius = args.radius
+    types = _types_of(args)
 
     def action(provider: Provider) -> List[Place]:
         return provider.search_places(
@@ -1031,25 +1145,21 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
     results = _call_providers(settings, providers, "search", action)
 
-    places: Dict[str, List[Place]] = {}
+    places, type_report = _filter_by_types(results, providers, types)
+
     skipped: Dict[str, str] = {}
     for name in providers:
         result = results.get(name)
         if result is None:
             continue
-        if result.is_ok:
-            places[name] = result.data
-        else:
+        if not result.is_ok:
             skipped[name] = _reason_of(result)
 
     comparison = compare_places(places, centre=near, skipped=skipped)
 
     rows: List[Dict[str, Any]] = []
     for name in providers:
-        result = results.get(name)
-        if result is None or not result.is_ok:
-            continue
-        for place in result.data:
+        for place in places.get(name, []):
             row = {
                 "provider": name,
                 "name": place.name,
@@ -1075,18 +1185,24 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             "limit": limit,
             "near": list(near) if near else None,
             "radius": radius,
+            "types": types,
         },
         "providers": render_status_payload(results),
         "results": comparison,
+        "type_filter": _type_payload(types, type_report),
     }
+
+    exit_code = _exit_code_of_types(places) if types else None
 
     fmt = _format_of(args)
     if fmt == "table":
         _print_status(args, results)
         print("")
         print(render_table(rows, columns, "Places"))
+        for line in _type_lines(types, type_report):
+            print(line)
         _print_comparison(comparison)
-        return _exit_code(results)
+        return _exit_code(results) if exit_code is None else exit_code
 
     if fmt == "csv":
         # The CSV holds the places, then the clusters, then the consensus.
@@ -1095,10 +1211,20 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(render_status_line(results), file=sys.stderr)
         if getattr(args, "verbose", False):
             print(render_verbose_details(results), file=sys.stderr)
+        for line in _type_lines(types, type_report):
+            print(line, file=sys.stderr)
         print(render_csv(csv_rows, csv_columns))
-        return _exit_code(results)
+        return _exit_code(results) if exit_code is None else exit_code
 
-    return _finish(args, rows, columns, payload, results)
+    return _finish(
+        args,
+        rows,
+        columns,
+        payload,
+        results,
+        exit_code=exit_code,
+        notes=_type_lines(types, type_report),
+    )
 
 
 def _compare_csv_rows(

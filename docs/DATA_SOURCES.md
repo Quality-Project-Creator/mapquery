@@ -371,6 +371,13 @@ opened again by a person: `https://map.baidu.com/poi/{uid}`,
 - `baidu_detail.json` — the reply for the place `a0e36ae1cb7d825785420e66`
 - `tencent_detail.html` — the page of the place `15103389097764433256`
 
+### The type codes of Amap
+
+The search of the page of Amap gives the code of the type of a place, such as `050121` for a
+restaurant, and not the words of the type. The official API of Amap gives the words, such as
+`餐饮服务;火锅`. The filter on the types of the places therefore matches the name of the place
+on the direct channel of Amap, and the category on the official channel.
+
 ### Notes
 
 - The structure of a page changes without a warning. When the fields cannot be read, the
