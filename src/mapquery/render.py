@@ -14,6 +14,8 @@ There are three formats:
 import csv
 import io
 import json
+import re
+import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Sequence
 
 from rich.console import Console
@@ -108,6 +110,174 @@ def render_csv(rows: List[Dict[str, Any]], columns: Sequence[str]) -> str:
     return buffer.getvalue().rstrip("\n")
 
 
+# The name of the root element of the XML output.
+XML_ROOT = "mapquery"
+
+# The characters that a name of a key may hold in YAML.
+_YAML_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
+
+# The characters that a name of a key may hold in XML.
+_XML_NAME = re.compile(r"[^A-Za-z0-9_.\-]")
+
+# The characters that have to be escaped in a text of YAML.
+_YAML_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def _yaml_text(text: str) -> str:
+    """Return the text as one YAML value.
+
+    Every text is quoted, so a value that holds a colon, a dash, a line
+    break or a word of another script stays one value. The text of a
+    provider is never taken apart.
+    """
+    out = []
+    for char in text:
+        escape = _YAML_ESCAPES.get(char)
+        if escape is not None:
+            out.append(escape)
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            out.append("\\x{0:02x}".format(ord(char)))
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
+
+
+def _yaml_key(key: Any) -> str:
+    """Return the name of a key as YAML holds it."""
+    text = str(key)
+    if _YAML_KEY.match(text):
+        return text
+    return _yaml_text(text)
+
+
+def _yaml_value(value: Any) -> str:
+    """Return a value as YAML holds it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return _yaml_text(repr(value))
+        return repr(value)
+    if isinstance(value, str):
+        return _yaml_text(value)
+    if isinstance(value, dict):
+        return "{}"
+    if isinstance(value, (list, tuple)):
+        return "[]"
+    return _yaml_text(str(value))
+
+
+def _yaml_block(value: Any, indent: int, lines: List[str]) -> None:
+    """Write a value as the lines of YAML."""
+    pad = "  " * indent
+
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, (dict, list, tuple)) and len(item) > 0:
+                lines.append("{0}{1}:".format(pad, _yaml_key(key)))
+                _yaml_block(item, indent + 1, lines)
+            else:
+                lines.append(
+                    "{0}{1}: {2}".format(pad, _yaml_key(key), _yaml_value(item))
+                )
+        return
+
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, dict) and len(item) > 0:
+                entries = list(item.items())
+                key, first = entries[0]
+                if isinstance(first, (dict, list, tuple)) and len(first) > 0:
+                    lines.append("{0}- {1}:".format(pad, _yaml_key(key)))
+                    _yaml_block(first, indent + 2, lines)
+                else:
+                    lines.append(
+                        "{0}- {1}: {2}".format(pad, _yaml_key(key), _yaml_value(first))
+                    )
+                if len(entries) > 1:
+                    _yaml_block(dict(entries[1:]), indent + 1, lines)
+            elif isinstance(item, (list, tuple)) and len(item) > 0:
+                lines.append("{0}-".format(pad))
+                _yaml_block(item, indent + 1, lines)
+            else:
+                lines.append("{0}- {1}".format(pad, _yaml_value(item)))
+        return
+
+    lines.append("{0}{1}".format(pad, _yaml_value(value)))
+
+
+def render_yaml(payload: Any) -> str:
+    """Return the payload as YAML text.
+
+    The text of a provider is never taken apart. A value that holds a
+    colon, a dash or a line break stays one value, because every text is
+    quoted.
+    """
+    lines: List[str] = []
+    if isinstance(payload, (dict, list, tuple)) and len(payload) > 0:
+        _yaml_block(payload, 0, lines)
+    else:
+        lines.append(_yaml_value(payload))
+    return "\n".join(lines)
+
+
+def _xml_name(key: Any) -> str:
+    """Return the name of a key as XML holds it."""
+    name = _XML_NAME.sub("_", str(key)).strip()
+    if not name:
+        return "value"
+    if not (name[0].isalpha() or name[0] == "_"):
+        name = "_" + name
+    return name
+
+
+def _xml_value(element: Any, value: Any) -> None:
+    """Write a value inside an element of XML."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _xml_value(ET.SubElement(element, _xml_name(key)), item)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _xml_value(ET.SubElement(element, "item"), item)
+        return
+    if value is None:
+        # XML has no null. The element stays empty and says so.
+        element.set("nil", "true")
+        return
+    if isinstance(value, bool):
+        element.text = "true" if value else "false"
+        return
+    if isinstance(value, float):
+        element.text = repr(value)
+        return
+    element.text = str(value)
+
+
+def render_xml(payload: Any) -> str:
+    """Return the payload as XML text.
+
+    The text of a provider is never taken apart. A value that has no
+    value is an empty element with the attribute nil="true".
+    """
+    root = ET.Element(XML_ROOT)
+    _xml_value(root, payload)
+    tree = ET.ElementTree(root)
+    ET.indent(tree, space="  ")
+    text = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return text.decode("utf-8").rstrip("\n")
+
+
 def render_result(
     rows: List[Dict[str, Any]],
     columns: Sequence[str],
@@ -116,13 +286,18 @@ def render_result(
 ) -> str:
     """Return the answer in one format.
 
-    The format is "table", "json" or "csv". The JSON format uses the
-    payload. The other two use the rows and the columns.
+    The format is "table", "json", "csv", "yaml" or "xml". The JSON,
+    the YAML and the XML formats use the payload. The table and the CSV
+    use the rows and the columns.
     """
     if fmt == "json":
         return render_json(payload)
     if fmt == "csv":
         return render_csv(rows, columns)
+    if fmt == "yaml":
+        return render_yaml(payload)
+    if fmt == "xml":
+        return render_xml(payload)
 
     title = None
     if isinstance(payload, dict):
